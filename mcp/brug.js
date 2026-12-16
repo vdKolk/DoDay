@@ -89,6 +89,7 @@ const server = http.createServer(async (req, res) => {
         const samen = samenvoegen(doc, binnen);
         doc.categorieen = samen.categorieen;
         doc.secties = samen.secties;
+        doc.personen = samen.personen;
         doc.taken = samen.taken;
       });
       return stuur(res, 200, { stempel: st, document });

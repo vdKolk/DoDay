@@ -15,7 +15,7 @@ import {
   werkTaakBij, verwijderItem, zetTerug, werkvolgorde, KLEUREN,
 } from "./model.js";
 
-const APP_VERSIE = "1.12.2"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const APP_VERSIE = "1.12.3"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {

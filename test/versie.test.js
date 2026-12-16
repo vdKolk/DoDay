@@ -13,3 +13,14 @@ test("versienummer is overal gelijk", () => {
   assert.equal(meta, app, "meta doday-versie in index.html");
   assert.equal(json, app, "versie.json");
 });
+
+test("index.html: CSP aanwezig en geen inline scripts", () => {
+  const html = lees("index.html");
+  const csp = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];
+  assert.ok(csp, "CSP-meta ontbreekt");
+  assert.match(csp, /script-src 'self'(;|$)/);
+  assert.doesNotMatch(csp, /unsafe-eval/);
+  assert.match(csp, /object-src 'none'/);
+  for (const [, attrs] of html.matchAll(/<script([^>]*)>/g)) assert.match(attrs, /\ssrc="/, "inline script: " + attrs);
+  assert.ok(html.indexOf('name="doday-versie"') < html.indexOf('src="vooraf.js"'), "versie-meta vóór vooraf.js");
+});

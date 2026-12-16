@@ -1,12 +1,12 @@
 /* De kopie van de takenlijst waar de MCP-server mee werkt.
 
-   De echte gegevens staan in de browser (IndexedDB), net als bij ContactPlanner. Dit bestand is
+   De echte gegevens staan in de browser (IndexedDB). Dit bestand is
    alleen de brievenbus tussen Claude en die browser: de MCP-server leest en schrijft hier, en
    zodra DoDay open staat synchroniseert de pagina via de brug (brug.js) met dit bestand.
    Map: $DODAY_MAP of ~/.doday */
 
 import fs from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { leegDocument, normaliseer, gelijk } from "../model.js";
@@ -14,6 +14,27 @@ import { leegDocument, normaliseer, gelijk } from "../model.js";
 export const MAP = process.env.DODAY_MAP || path.join(os.homedir(), ".doday");
 export const BESTAND = path.join(MAP, "doday.json");
 const SLOT = BESTAND + ".lock";
+export const CODE_BESTAND = path.join(MAP, "koppelcode");
+
+/* Koppelcode: een geheim dat alleen in ~/.doday staat (en in de browser waar je hem invult). De brug
+   geeft de takenlijst alleen aan wie hem meestuurt, zodat een andere pagina op je computer er niet bij kan. */
+const geldigeCode = (c) => /^[A-Za-z0-9_-]{20,64}$/.test(c);
+export function koppelcode({ vernieuw = false } = {}) {
+  if (!vernieuw) {
+    try { const c = fs.readFileSync(CODE_BESTAND, "utf8").trim(); if (geldigeCode(c)) return c; } catch {}
+  }
+  fs.mkdirSync(MAP, { recursive: true, mode: 0o700 });
+  const code = randomBytes(24).toString("base64url");
+  const tijdelijk = `${CODE_BESTAND}.tmp-${process.pid}`;
+  fs.writeFileSync(tijdelijk, code + "\n", { mode: 0o600 });
+  fs.renameSync(tijdelijk, CODE_BESTAND);
+  return code;
+}
+export function codeKlopt(gegeven) {
+  if (typeof gegeven !== "string" || !geldigeCode(gegeven)) return false;
+  const a = Buffer.from(gegeven), b = Buffer.from(koppelcode());
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 export function lees() {
   let tekst;

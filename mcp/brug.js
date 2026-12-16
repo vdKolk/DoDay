@@ -15,18 +15,22 @@
      - http://localhost:P en http://127.0.0.1:P, alleen voor de poorten P van gangbare lokale
        ontwikkelservers: 8000, 8080, 8765, 5500, 4173, 5173, 3000;
      - alles wat in DODAY_ORIGINS staat.
-   Andere lokale poorten (bijv. een willekeurige andere lokale webapp) krijgen 403. Verzoeken zonder
-   Origin-header (curl, de MCP-server zelf) zijn toegestaan; die komen niet uit een browserpagina.
+   Andere lokale poorten (bijv. een willekeurige andere lokale webapp) krijgen 403.
+
+   Koppelcode: /api/data en /api/sync werken alleen met de header X-DoDay-Code (zie koppelcode() in
+   opslag.js; staat in ~/.doday/koppelcode). Een toegestane herkomst alleen is dus niet genoeg: een
+   lokale ontwikkelserver of een andere site op dezelfde origin kan zonder de code niet bij je taken.
+   /api/status werkt zonder code, maar zegt dan alleen of de code nodig is.
 
    Stempel: een hash van de inhoud van het bestand. /api/sync geeft de stempel terug die nog onder
    het slot is bepaald, dus precies hoort bij het teruggestuurde document. */
 
 import http from "node:http";
-import { leesMetStempel, wijzigMetStempel, stempel, MAP } from "./opslag.js";
+import { leesMetStempel, wijzigMetStempel, stempel, MAP, koppelcode, codeKlopt } from "./opslag.js";
 import { normaliseer, samenvoegen } from "../model.js";
 
 export const POORT = Number(process.env.DODAY_POORT) || 47730;
-const VERSIE = "1";
+const VERSIE = "2"; // 2: koppelcode verplicht
 const MAX_BODY = 5 * 1024 * 1024;
 
 const LOKALE_POORTEN = [8000, 8080, 8765, 5500, 4173, 5173, 3000];
@@ -67,7 +71,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-DoDay-Code");
     res.setHeader("Access-Control-Allow-Private-Network", "true");
     res.setHeader("Access-Control-Max-Age", "600");
   }
@@ -75,9 +79,12 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, `http://127.0.0.1:${POORT}`);
   try {
+    const gekoppeld = codeKlopt(req.headers["x-doday-code"]);
     if (req.method === "GET" && url.pathname === "/api/status") {
-      return stuur(res, 200, { app: "doday", versie: VERSIE, map: MAP, stempel: stempel() });
+      if (!gekoppeld) return stuur(res, 200, { app: "doday", versie: VERSIE, code: "nodig" });
+      return stuur(res, 200, { app: "doday", versie: VERSIE, code: "ok", map: MAP, stempel: stempel() });
     }
+    if (!gekoppeld && url.pathname.startsWith("/api/")) return stuur(res, 401, { fout: "Koppelcode ontbreekt of klopt niet" });
     if (req.method === "GET" && url.pathname === "/api/data") {
       return stuur(res, 200, leesMetStempel());
     }
@@ -109,6 +116,7 @@ server.on("error", (e) => {
   process.exit(1);
 });
 
+koppelcode(); // aanmaken als hij er nog niet is
 server.listen(POORT, "127.0.0.1", () => {
   process.stderr.write(`DoDay-brug luistert op http://127.0.0.1:${POORT} (map: ${MAP})\n`);
 });

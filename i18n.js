@@ -164,6 +164,14 @@ const EN = {
   "Er is een nieuwe versie van DoDay ({versie}).": "A new version of DoDay is available ({versie}).",
   "Nu laden": "Load now",
   "intro opnieuw afspelen": "replay the intro",
+  "Koppelcode nodig": "Pairing code needed",
+  "<span class=\"let-op-tekst\">Koppelcode nodig.</span> De brug draait, maar wil eerst de koppelcode zien. Vraag Claude: <i>“geef mijn DoDay-koppelcode”</i> en open de link, of plak de code hieronder.": "<span class=\"let-op-tekst\">Pairing code needed.</span> The bridge is running but wants the pairing code first. Ask Claude: <i>“give me my DoDay pairing code”</i> and open the link, or paste the code below.",
+  "Koppelcode": "Pairing code",
+  "Klik om over te slaan": "Click to skip",
+  "uit ~/.doday/koppelcode": "from ~/.doday/koppelcode",
+  "De koppelcode zorgt dat alleen deze DoDay je taken via de brug kan lezen, en geen andere pagina op je computer. Je vindt hem in <code>~/.doday/koppelcode</code>, of vraag Claude erom.": "The pairing code makes sure only this DoDay can read your tasks through the bridge, not any other page on your computer. You'll find it in <code>~/.doday/koppelcode</code>, or ask Claude for it.",
+  "Dat lijkt geen geldige koppelcode.": "That doesn't look like a valid pairing code.",
+  "Koppelcode opgeslagen. DoDay synchroniseert nu met Claude.": "Pairing code saved. DoDay now syncs with Claude.",
 
   // Kop en werkbalk
   "Naam van de categorie": "Category name",

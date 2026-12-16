@@ -18,17 +18,17 @@ import {
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 
-const APP_VERSIE = "1.14.1"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const APP_VERSIE = "1.15.0"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
   weergave: "doday-weergave", layout: "doday-layout", filter: "doday-filter", sorteer: "doday-sorteer", groep: "doday-groep",
   kleurmodus: "doday-kleurmodus", backup: "doday-backup", poort: "doday-poort", koppeling: "doday-koppeling",
   ingeklapt: "doday-ingeklapt", naam: "doday-naam", startTab: "doday-starttab", zijbalk: "doday-zijbalk",
-  achtergrond: "doday-achtergrond", intro: "doday-intro",
+  achtergrond: "doday-achtergrond", intro: "doday-intro", koppelcode: "doday-koppelcode",
 };
 const SS_HERLADEN = "doday-herladen"; // sessionStorage: naar welke versie we al eens vers hebben herladen
-/* Achtergrondfoto's (Unsplash-licentie, via Lorem Picsum) staan in achtergronden/; de lijst staat ook in index.html. */
+/* Achtergrondfoto's (Unsplash-licentie, via Lorem Picsum) staan in achtergronden/; de lijst staat ook in vooraf.js. */
 const ACHTERGRONDEN = [
   { id: "fjord", naam: "Fjord", maker: "Alexey Topolyanskiy", url: "https://unsplash.com/photos/-oWyJoSqBRM" },
   { id: "meer", naam: "Meer", maker: "Matteo Minelli", url: "https://unsplash.com/photos/hlnucYOsL-c" },
@@ -257,6 +257,9 @@ function wijzigTaak(id, velden, renderOpties) {
 const koppelingAan = () => ls.get(LS.koppeling, true);
 const poort = () => Number(ls.get(LS.poort, STANDAARD_POORT)) || STANDAARD_POORT;
 const brugUrl = (pad) => `http://127.0.0.1:${poort()}${pad}`;
+/* De brug geeft de takenlijst alleen met de koppelcode uit ~/.doday/koppelcode (vraag Claude om de link). */
+const geldigeKoppelcode = (c) => /^[A-Za-z0-9_-]{20,64}$/.test(c || "");
+const koppelHeaders = (extra = {}) => ({ ...extra, "X-DoDay-Code": ls.get(LS.koppelcode, "") || "" });
 
 function planSync(ms) {
   clearTimeout(koppeling.timer);
@@ -270,14 +273,15 @@ async function synchroniseer() {
   koppeling.bezig = true;
   let verstuurdeWijziging = false;
   try {
-    const st = await (await fetch(brugUrl("/api/status"), { cache: "no-store", targetAddressSpace: "loopback", signal: AbortSignal.timeout(2500) })).json();
+    const st = await (await fetch(brugUrl("/api/status"), { cache: "no-store", targetAddressSpace: "loopback", headers: koppelHeaders(), signal: AbortSignal.timeout(2500) })).json();
     if (st.app !== "doday") throw new Error("Onbekende dienst op deze poort");
+    if (st.code !== "ok") { zetKoppeling("code"); return; }
     koppeling.map = st.map;
     if (st.stempel !== koppeling.stempel || koppeling.gewijzigd) {
       verstuurdeWijziging = koppeling.gewijzigd;
       koppeling.gewijzigd = false;
       const r = await fetch(brugUrl("/api/sync"), {
-        method: "POST", cache: "no-store", targetAddressSpace: "loopback", headers: { "Content-Type": "application/json" },
+        method: "POST", cache: "no-store", targetAddressSpace: "loopback", headers: koppelHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(doc), signal: AbortSignal.timeout(5000),
       });
       if (!r.ok) throw new Error(`Brug antwoordde ${r.status}`);
@@ -299,7 +303,7 @@ async function synchroniseer() {
   } finally {
     koppeling.bezig = false;
     if (koppeling.nogmaals) { koppeling.nogmaals = false; planSync(50); }
-    else if (koppelingAan()) planSync(document.hidden ? 30000 : koppeling.status === "verbonden" ? 3000 : 15000);
+    else if (koppelingAan()) planSync(document.hidden ? 30000 : koppeling.status === "verbonden" ? 3000 : koppeling.status === "code" ? 5000 : 15000);
   }
 }
 
@@ -557,7 +561,7 @@ function renderIndicatoren() {
   const el = $("#indicatoren");
   if (!el) return;
   const st = koppeling.status;
-  const koppelTekst = _({ verbonden: "Claude gekoppeld", offline: "Claude offline", uit: "Koppeling uit", onbekend: "Koppelen…" }[st]);
+  const koppelTekst = _({ verbonden: "Claude gekoppeld", offline: "Claude offline", uit: "Koppeling uit", onbekend: "Koppelen…", code: "Koppelcode nodig" }[st]);
   const heeftData = doc.taken.length || doc.categorieen.length;
   const actueel = backupActueel();
   const b = ls.get(LS.backup, null);
@@ -1327,6 +1331,17 @@ async function kopieerVoorClaude(id) {
 
 /* #taak=<id> in de adresbalk opent die taak (de link staat in de verwijzing voor Claude). */
 function openUitHash() {
+  const k = location.hash.match(/^#koppel=([A-Za-z0-9_-]{20,64})$/);
+  if (k) {
+    history.replaceState(null, "", location.pathname + location.search); // code niet in de geschiedenis laten staan
+    ls.set(LS.koppelcode, k[1]);
+    ls.set(LS.koppeling, true);
+    koppeling.stempel = null; koppeling.gewijzigd = true; koppeling.status = "onbekend";
+    renderIndicatoren();
+    synchroniseer();
+    toast(_("Koppelcode opgeslagen. DoDay synchroniseert nu met Claude."));
+    return;
+  }
   const m = location.hash.match(/^#taak=([a-zA-Z0-9_-]{1,40})$/);
   if (!m) return;
   history.replaceState(null, "", location.pathname + location.search);
@@ -1566,6 +1581,7 @@ function toonKoppeling() {
     offline: _("<span class=\"let-op-tekst\">Niet bereikbaar.</span> De brug draait niet. Hij start vanzelf zodra je Claude Code opent met de DoDay-MCP, of los met <code>npm run brug</code> in de projectmap."),
     uit: _("De koppeling staat uit. DoDay werkt dan alleen in deze browser."),
     onbekend: _("Bezig met verbinden…"),
+    code: _("<span class=\"let-op-tekst\">Koppelcode nodig.</span> De brug draait, maar wil eerst de koppelcode zien. Vraag Claude: <i>“geef mijn DoDay-koppelcode”</i> en open de link, of plak de code hieronder."),
   }[st];
   dialoog({
     titel: _("Koppeling met Claude"),
@@ -1580,15 +1596,22 @@ function toonKoppeling() {
         <label class="schakelaar"><input type="checkbox" id="dlgKoppeling" ${koppelingAan() ? "checked" : ""}> ${_("aan")}</label>
         <label for="dlgPoort">${_("Poort")}</label>
         <input class="tekstveld" id="dlgPoort" inputmode="numeric" value="${poort()}">
-      </div>`,
+        <label for="dlgCode">${_("Koppelcode")}</label>
+        <input class="tekstveld" id="dlgCode" type="password" autocomplete="off" spellcheck="false" value="${esc(ls.get(LS.koppelcode, ""))}" placeholder="${_("uit ~/.doday/koppelcode")}">
+      </div>
+      <p class="zacht">${_("De koppelcode zorgt dat alleen deze DoDay je taken via de brug kan lezen, en geen andere pagina op je computer. Je vindt hem in <code>~/.doday/koppelcode</code>, of vraag Claude erom.")}</p>`,
     knoppen: [{ label: _("Sluiten"), waarde: "ok", soort: "primair" }],
   }).then(() => {
     const d = $("#dialoog");
     const aan = d.querySelector("#dlgKoppeling")?.checked ?? true;
     const p = Number(d.querySelector("#dlgPoort")?.value) || STANDAARD_POORT;
-    const veranderd = aan !== koppelingAan() || p !== poort();
+    const code = (d.querySelector("#dlgCode")?.value || "").trim();
+    const codeVeranderd = code !== ls.get(LS.koppelcode, "") && (code === "" || geldigeKoppelcode(code));
+    if (code && !geldigeKoppelcode(code)) toast(_("Dat lijkt geen geldige koppelcode."));
+    const veranderd = aan !== koppelingAan() || p !== poort() || codeVeranderd;
     ls.set(LS.koppeling, aan);
     ls.set(LS.poort, p);
+    if (codeVeranderd) ls.set(LS.koppelcode, code);
     if (veranderd) { koppeling.stempel = null; koppeling.gewijzigd = true; koppeling.status = "onbekend"; renderIndicatoren(); synchroniseer(); }
   });
 }
@@ -2135,6 +2158,7 @@ function laatIntroGaan(intro, wachtMs) {
 function sluitIntro() {
   const intro = document.getElementById("intro");
   if (!intro) return;
+  intro.title = _("Klik om over te slaan");
   introSjabloon = intro.outerHTML;
   if (document.documentElement.classList.contains("geen-intro")) { intro.remove(); return; }
   ls.set(LS.intro, APP_VERSIE);
@@ -2152,7 +2176,7 @@ function speelIntro() {
 /* ================= Nieuwe versie: alles vers laden ================= */
 /* Bij een nieuwe release (versie.json op de server wijkt af van APP_VERSIE) gooien we alle caches en de
    service worker weg, halen de app-bestanden opnieuw op en herladen. De taken staan in IndexedDB en blijven. */
-const APP_BESTANDEN = ["./", "index.html", "styles.css", "app.js", "model.js", "i18n.js", "sw.js", "manifest.webmanifest"];
+const APP_BESTANDEN = ["./", "index.html", "vooraf.js", "styles.css", "app.js", "model.js", "i18n.js", "sw.js", "manifest.webmanifest"];
 
 async function serverVersie() {
   if (location.protocol === "file:") return null;
@@ -2167,11 +2191,13 @@ async function laadVers(versie) {
   // Eén poging per versie per tabblad: als de server nog even oude bestanden geeft, geen herlaadlus.
   try { sessionStorage.setItem(SS_HERLADEN, versie); } catch {}
   await bewaar();
+  // Alleen wat van DoDay is: andere apps op dezelfde origin laten we met rust.
+  const scope = new URL("./", location.href).href;
   try {
     const regs = (await navigator.serviceWorker?.getRegistrations?.()) || [];
-    await Promise.all(regs.map((r) => r.unregister()));
+    await Promise.all(regs.filter((r) => r.scope.startsWith(scope)).map((r) => r.unregister()));
   } catch {}
-  try { await Promise.all((await caches.keys()).map((k) => caches.delete(k))); } catch {}
+  try { await Promise.all((await caches.keys()).filter((k) => k.startsWith("doday")).map((k) => caches.delete(k))); } catch {}
   // cache "reload" haalt elk bestand vers op en vervangt meteen de kopie in de HTTP-cache van de browser.
   await Promise.all(APP_BESTANDEN.map((b) => fetch(b, { cache: "reload" }).catch(() => {})));
   location.reload();

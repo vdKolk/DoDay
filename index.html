@@ -3,9 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<!-- Alleen eigen bestanden; verbinding met de lokale brug (127.0.0.1) mag. Inline stijlen zijn nodig voor kleuren en de achtergrondfoto. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:*; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self'; manifest-src 'self'" />
 <meta name="theme-color" content="#0E9384" />
 <!-- Versie van deze release; gelijk houden met APP_VERSIE (app.js), CACHE_VERSIE (sw.js) en versie.json. -->
-<meta name="doday-versie" content="1.14.1" />
+<meta name="doday-versie" content="1.15.0" />
 <meta name="description" content="DoDay: overzichtelijke takenlijst, alle gegevens blijven lokaal in je eigen browser." />
 <title>DoDay</title>
 <link rel="manifest" href="manifest.webmanifest" />
@@ -13,27 +15,7 @@
 <link rel="icon" href="icons/icon-192.png" type="image/png" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="styles.css" />
-<script>
-  // Licht/donker direct toepassen, vóór de eerste weergave (zie pasKleurModusToe in app.js).
-  try {
-    // Taal (zie i18n.js): "auto" = Nederlands als de browser Nederlands is, anders Engels.
-    var taal = (localStorage.getItem("doday-taal") || "auto").replace(/"/g, "");
-    if (taal !== "nl" && taal !== "en") taal = String(navigator.language || "").toLowerCase().indexOf("nl") === 0 ? "nl" : "en";
-    document.documentElement.lang = taal;
-    // De intro (zonsopgang) één keer per versie: app.js zet doday-intro daarna op het versienummer.
-    var versie = document.querySelector('meta[name="doday-versie"]').content;
-    if ((localStorage.getItem("doday-intro") || "").replace(/"/g, "") === versie) document.documentElement.classList.add("geen-intro");
-    var w = localStorage.getItem("doday-kleurmodus");
-    if (w === "licht") document.documentElement.setAttribute("data-theme", "light");
-    if (w === "donker") document.documentElement.setAttribute("data-theme", "dark");
-    // Achtergrondfoto (zie ACHTERGRONDEN in app.js; een eigen foto zet app.js zelf).
-    var a = JSON.parse(localStorage.getItem("doday-achtergrond") || '"fjord"');
-    if (["fjord", "meer", "bergen", "canyon", "zonsondergang", "woestijn"].indexOf(a) >= 0) {
-      document.documentElement.classList.add("met-foto");
-      document.documentElement.style.setProperty("--foto", 'url("achtergronden/' + a + '.jpg")');
-    }
-  } catch (e) {}
-</script>
+<script src="vooraf.js"></script>
 </head>
 <body>
 <div id="intro" aria-hidden="true" title="Klik om over te slaan">
@@ -56,15 +38,9 @@
       <path class="in-vink" d="M23 57 L40 73 L76 37" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
     <div class="intro-woord"><span style="--i:0">D</span><span style="--i:1">o</span><span class="dag" style="--i:2">D</span><span class="dag" style="--i:3">a</span><span class="dag" style="--i:4">y</span></div>
-    <div class="intro-tag">Jouw dag, overzichtelijk.</div>
+    <div class="intro-tag"><span class="alleen-nl">Jouw dag, overzichtelijk.</span><span class="alleen-en">Your day, at a glance.</span></div>
   </div>
 </div>
-<script>
-  if (document.documentElement.lang === "en") {
-    document.getElementById("intro").title = "Click to skip";
-    document.querySelector("#intro .intro-tag").textContent = "Your day, at a glance.";
-  }
-</script>
 <div id="app"></div>
 <noscript>DoDay heeft JavaScript nodig. DoDay needs JavaScript.</noscript>
 <script type="module" src="app.js"></script>

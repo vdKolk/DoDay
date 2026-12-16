@@ -2,10 +2,11 @@
    Network-first met cache-terugval, zodat een nieuwe versie direct wordt opgepikt.
    Verhoog CACHE_VERSIE bij elke wijziging aan de app-bestanden. */
 
-const CACHE_VERSIE = "doday-1.14.1"; // gelijk aan APP_VERSIE in app.js
+const CACHE_VERSIE = "doday-1.15.0"; // gelijk aan APP_VERSIE in app.js
 const KERN_BESTANDEN = [
   "./",
   "index.html",
+  "vooraf.js",
   "styles.css",
   "app.js",
   "model.js",
@@ -25,7 +26,8 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((namen) => Promise.all(namen.filter((n) => n !== CACHE_VERSIE).map((n) => caches.delete(n))))
+      // Alleen onze eigen oude caches: er kunnen andere apps op dezelfde origin draaien.
+      .then((namen) => Promise.all(namen.filter((n) => n.startsWith("doday-") && n !== CACHE_VERSIE).map((n) => caches.delete(n))))
       .then(() => self.clients.claim())
   );
 });

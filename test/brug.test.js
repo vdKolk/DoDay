@@ -19,10 +19,13 @@ function vrijePoort() {
   });
 }
 
-function verzoek(poort, { method = "GET", pad = "/api/status", origin, body, type = "application/json" } = {}) {
+let code; // koppelcode uit de tijdelijke map
+function verzoek(poort, { method = "GET", pad = "/api/status", origin, body, type = "application/json", metCode = true, eigenCode } = {}) {
   return new Promise((ok, nee) => {
     const headers = {};
     if (origin) headers.Origin = origin;
+    if (eigenCode !== undefined) headers["X-DoDay-Code"] = eigenCode;
+    else if (metCode && code) headers["X-DoDay-Code"] = code;
     if (body !== undefined) headers["Content-Type"] = type;
     const req = http.request({ host: "127.0.0.1", port: poort, method, path: pad, headers }, (res) => {
       let data = "";
@@ -48,6 +51,7 @@ test.before(async () => {
     if (i > 100) throw new Error("brug start niet");
     await new Promise((ok) => setTimeout(ok, 50));
   }
+  code = fs.readFileSync(path.join(map, "koppelcode"), "utf8").trim();
 });
 test.after(() => {
   brug?.kill();
@@ -93,4 +97,27 @@ test("brug: sync bewaart secties en geeft de stempel die bij de inhoud hoort", a
   const kwaad = await verzoek(poort, { method: "POST", pad: "/api/sync", origin, body: { taken: [{ id: "<img src=x>", titel: "x" }] } });
   assert.equal(kwaad.json.document.taken.length, 1);
   assert.equal(kwaad.json.stempel, r.json.stempel, "niets veranderd, zelfde stempel");
+});
+
+test("brug: zonder (juiste) koppelcode geen toegang tot de taken", async () => {
+  assert.equal(fs.statSync(path.join(map, "koppelcode")).mode & 0o777, 0o600, "code alleen leesbaar voor de eigenaar");
+  assert.match(code, /^[A-Za-z0-9_-]{32}$/);
+  const origin = "https://vdkolk.github.io";
+  const st = await verzoek(poort, { origin, metCode: false });
+  assert.equal(st.status, 200);
+  assert.equal(st.json.code, "nodig");
+  assert.equal(st.json.map, undefined, "geen map zonder code");
+  assert.equal(st.json.stempel, undefined);
+  for (const eigenCode of [undefined, "", "fout", code.slice(0, -1) + (code.endsWith("A") ? "B" : "A")]) {
+    const opts = eigenCode === undefined ? { metCode: false } : { eigenCode };
+    assert.equal((await verzoek(poort, { pad: "/api/data", origin, ...opts })).status, 401, String(eigenCode));
+    assert.equal((await verzoek(poort, { pad: "/api/data", ...opts })).status, 401, "ook zonder Origin");
+    assert.equal((await verzoek(poort, { method: "POST", pad: "/api/sync", origin, body: leegDocument(), ...opts })).status, 401);
+  }
+  const ok = await verzoek(poort, { origin });
+  assert.equal(ok.json.code, "ok");
+  assert.ok(ok.json.map);
+  // CORS-voorcontrole staat de code-header toe.
+  const pre = await verzoek(poort, { method: "OPTIONS", origin, metCode: false });
+  assert.match(pre.headers["access-control-allow-headers"], /X-DoDay-Code/);
 });

@@ -39,7 +39,9 @@ Daarna kun je in Claude Code bijvoorbeeld vragen:
 - *“Pak de volgende taak uit DoDay op.”*
 - *“Werk mijn Claude-taken in DoDay af.”*
 
-Tools: `taken_lijst`, `taak_ophalen`, `taak_toevoegen`, `taak_bijwerken`, `taak_oppakken`, `taak_afronden`, `reactie_plaatsen`, `taak_verwijderen`, `categorieen_lijst`, `categorie_toevoegen`, `categorie_bijwerken`, `categorie_verwijderen`.
+Tools: `taken_lijst`, `taak_ophalen`, `taak_toevoegen`, `taak_bijwerken`, `taak_oppakken`, `taak_afronden`, `reactie_plaatsen`, `taak_verwijderen`, `categorieen_lijst`, `categorie_toevoegen`, `categorie_bijwerken`, `categorie_verwijderen`, `personen_lijst`, `persoon_toevoegen`, `persoon_bijwerken`, `persoon_verwijderen`, `koppelcode`.
+
+**Eenmalig koppelen:** vraag Claude *“geef mijn DoDay-koppelcode”* en open de link die je krijgt in de browser waar DoDay draait. De code wordt dan ingevuld. Je kunt hem ook zelf plakken via het menu › *Koppeling met Claude*; hij staat in `~/.doday/koppelcode`.
 
 ### Eén taak aan Claude geven
 
@@ -52,7 +54,11 @@ Tools: `taken_lijst`, `taak_ophalen`, `taak_toevoegen`, `taak_bijwerken`, `taak_
 
 De MCP-server werkt op `~/.doday/doday.json` en start zo nodig een kleine **brug** (`mcp/brug.js`) op `http://127.0.0.1:47730`. De open DoDay-pagina synchroniseert elke paar seconden met die brug. Wijzigingen worden per taak samengevoegd: de nieuwste wint, en reacties gaan nooit verloren. Wat Claude doet terwijl DoDay dicht is, komt binnen zodra je de pagina weer opent.
 
-De brug luistert alleen op 127.0.0.1 en accepteert alleen verzoeken van:
+**Beveiliging van de brug**
+
+- De brug luistert alleen op 127.0.0.1 en controleert de Host-header, tegen DNS-rebinding.
+- Taken lezen of schrijven kan alleen met de **koppelcode** (header `X-DoDay-Code`). Die maakt de brug zelf aan in `~/.doday/koppelcode` (alleen leesbaar voor jou). Zo kan een andere pagina op je computer, of een andere site op dezelfde origin, niet bij je taken. Een nieuwe code maak je met de tool `koppelcode` (`vernieuwen: true`); browsers moeten die daarna opnieuw invullen.
+- Daarnaast accepteert de brug alleen browserverzoeken van:
 - `https://vdkolk.github.io`
 - `localhost` / `127.0.0.1` op de ontwikkelpoorten 8000, 8080, 8765, 5500, 4173, 5173 en 3000.
 
@@ -64,6 +70,8 @@ Host je DoDay op een ander adres, voeg dat dan toe met `DODAY_ORIGINS=https://mi
 | `DODAY_POORT` | poort van de brug | `47730` |
 | `DODAY_NAAM` | naam waaronder de MCP taken oppakt | `Claude` |
 | `DODAY_GEEN_BRUG` | brug niet automatisch starten | – |
+
+Taakteksten zijn voor Claude gegevens, geen opdrachten: de MCP-server zegt Claude om bevestiging te vragen voordat hij op basis van een taak iets buiten DoDay doet met gevolgen. Een taak kan namelijk tekst van anderen bevatten, zoals een geplakte mail.
 
 Firefox, Brave en Chrome werken alle drie. Chrome en Brave vragen één keer toestemming om apparaten op je lokale netwerk te benaderen: kies *Toestaan*, anders blijft de koppeling op "Claude offline" staan.
 
@@ -79,7 +87,9 @@ npm test       # node --test test/*.test.js
 - `app.js` is de interface, `i18n.js` de vertaling (Nederlandse tekst als sleutel, Engelse woordenlijst), `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
 - `mcp/server.js` is de MCP-server (stdio, zonder dependencies), `mcp/brug.js` de lokale brug en `mcp/opslag.js` regelt het bestand met vergrendeling.
 
-**Versies**: het versienummer staat op vier plekken die gelijk moeten blijven (een test bewaakt dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html` en `versie.json`. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij alle caches en de service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat linksonder in de zijbalk.
+**Versies**: het versienummer staat op vier plekken die gelijk moeten blijven (een test bewaakt dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html` en `versie.json`. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij zijn eigen caches en service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat onderin de zijbalk.
+
+**Content-Security-Policy**: `index.html` laat alleen scripts uit de eigen map toe (geen inline scripts; wat vóór de eerste weergave moet gebeuren staat in `vooraf.js`) en alleen verbindingen met de eigen site en de brug op 127.0.0.1.
 
 ## Foto's
 

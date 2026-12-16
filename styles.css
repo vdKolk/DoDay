@@ -83,8 +83,12 @@ code { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: .9e
 pre { background: var(--grijs-bg); padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
 pre code { background: none; padding: 0; }
 a { color: var(--accent); }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--rand-sterk); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
+/* Scrollbalk: dun, zonder baan, alleen een zachte duim. */
+html { --scroll-duim: color-mix(in srgb, var(--tekst-zacht) 50%, transparent); scrollbar-color: var(--scroll-duim) transparent; }
+* { scrollbar-width: thin; }
+::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--scroll-duim); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---------- Knoppen en velden ---------- */
@@ -673,6 +677,7 @@ html.met-foto .activiteit, html.met-foto .reactie-vak { background: color-mix(in
 html.met-foto .paneel-notitie, html.met-foto .reactie-invoer { background: color-mix(in srgb, var(--bg) 55%, transparent); }
 html.met-foto .top-avatar .avatar { box-shadow: 0 0 0 1.5px rgba(255,255,255,.55); }
 /* Startpagina en bord: de foto mag volop zichtbaar zijn. */
+html.met-foto .hoofd.hoofd-start, html.met-foto .hoofd.hoofd-bord { --scroll-duim: rgba(255,255,255,.45); }
 html.met-foto .hoofd.hoofd-start { background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
 html.met-foto .hoofd-inhoud.layout-start { background: none; }
 html.met-foto .start-datum, html.met-foto .start-groet { color: #fff; text-shadow: 0 1px 14px rgba(0,0,0,.5); }

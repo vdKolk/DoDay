@@ -4,6 +4,8 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="theme-color" content="#0E9384" />
+<!-- Versie van deze release; gelijk houden met APP_VERSIE (app.js), CACHE_VERSIE (sw.js) en versie.json. -->
+<meta name="doday-versie" content="1.14.0" />
 <meta name="description" content="DoDay: overzichtelijke takenlijst, alle gegevens blijven lokaal in je eigen browser." />
 <title>DoDay</title>
 <link rel="manifest" href="manifest.webmanifest" />
@@ -18,8 +20,9 @@
     var taal = (localStorage.getItem("doday-taal") || "auto").replace(/"/g, "");
     if (taal !== "nl" && taal !== "en") taal = String(navigator.language || "").toLowerCase().indexOf("nl") === 0 ? "nl" : "en";
     document.documentElement.lang = taal;
-    // De intro (zonsopgang) alleen bij het eerste bezoek; app.js zet doday-intro daarna.
-    if (localStorage.getItem("doday-intro")) document.documentElement.classList.add("geen-intro");
+    // De intro (zonsopgang) één keer per versie: app.js zet doday-intro daarna op het versienummer.
+    var versie = document.querySelector('meta[name="doday-versie"]').content;
+    if ((localStorage.getItem("doday-intro") || "").replace(/"/g, "") === versie) document.documentElement.classList.add("geen-intro");
     var w = localStorage.getItem("doday-kleurmodus");
     if (w === "licht") document.documentElement.setAttribute("data-theme", "light");
     if (w === "donker") document.documentElement.setAttribute("data-theme", "dark");

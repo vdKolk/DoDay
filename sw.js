@@ -2,7 +2,7 @@
    Network-first met cache-terugval, zodat een nieuwe versie direct wordt opgepikt.
    Verhoog CACHE_VERSIE bij elke wijziging aan de app-bestanden. */
 
-const CACHE_VERSIE = "doday-v9";
+const CACHE_VERSIE = "doday-1.14.0"; // gelijk aan APP_VERSIE in app.js
 const KERN_BESTANDEN = [
   "./",
   "index.html",
@@ -34,6 +34,8 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   // Alleen eigen bestanden; verzoeken naar de brug (127.0.0.1) gaan er altijd langs.
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
+  // versie.json is de versiecheck: altijd rechtstreeks van de server, nooit uit of in de cache.
+  if (url.pathname.endsWith("/versie.json")) return;
   // Achtergrondfoto's veranderen nooit: eerst uit de cache, anders ophalen en bewaren.
   if (url.pathname.includes("/achtergronden/")) {
     e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request).then((resp) => {

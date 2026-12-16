@@ -18,7 +18,7 @@ import {
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 
-const APP_VERSIE = "1.13.0"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const APP_VERSIE = "1.14.0"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -27,6 +27,7 @@ const LS = {
   ingeklapt: "doday-ingeklapt", naam: "doday-naam", startTab: "doday-starttab", zijbalk: "doday-zijbalk",
   achtergrond: "doday-achtergrond", intro: "doday-intro",
 };
+const SS_HERLADEN = "doday-herladen"; // sessionStorage: naar welke versie we al eens vers hebben herladen
 /* Achtergrondfoto's (Unsplash-licentie, via Lorem Picsum) staan in achtergronden/; de lijst staat ook in index.html. */
 const ACHTERGRONDEN = [
   { id: "fjord", naam: "Fjord", maker: "Alexey Topolyanskiy", url: "https://unsplash.com/photos/-oWyJoSqBRM" },
@@ -630,6 +631,7 @@ function renderZijbalk() {
     <div class="zijbalk-voet">
       <p>${_("Je taken staan alleen in deze browser.")}</p>
       <button data-actie="backup">${_("Back-up downloaden")}</button>
+      <div class="zijbalk-versie" title="${_("Versie van DoDay")}">DoDay ${APP_VERSIE}</div>
     </div>`;
 }
 
@@ -2113,12 +2115,12 @@ function koppelSlepen() {
   });
 }
 
-/* ================= Intro (alleen het eerste bezoek) ================= */
+/* ================= Intro (één keer per versie) ================= */
 function sluitIntro() {
   const intro = document.getElementById("intro");
   if (!intro) return;
   if (document.documentElement.classList.contains("geen-intro")) { intro.remove(); return; }
-  ls.set(LS.intro, true);
+  ls.set(LS.intro, APP_VERSIE);
   // Minstens de animatie laten uitspelen (gerekend vanaf het laden van de pagina), tenzij je klikt.
   const duur = matchMedia("(prefers-reduced-motion: reduce)").matches ? 700 : 2700;
   let klaar = false;
@@ -2130,6 +2132,55 @@ function sluitIntro() {
   };
   const timer = setTimeout(weg, Math.max(0, duur - performance.now()));
   intro.addEventListener("click", () => { clearTimeout(timer); weg(); });
+}
+
+/* ================= Nieuwe versie: alles vers laden ================= */
+/* Bij een nieuwe release (versie.json op de server wijkt af van APP_VERSIE) gooien we alle caches en de
+   service worker weg, halen de app-bestanden opnieuw op en herladen. De taken staan in IndexedDB en blijven. */
+const APP_BESTANDEN = ["./", "index.html", "styles.css", "app.js", "model.js", "i18n.js", "sw.js", "manifest.webmanifest"];
+
+async function serverVersie() {
+  if (location.protocol === "file:") return null;
+  try {
+    const r = await fetch(`versie.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) return null;
+    return String((await r.json()).versie || "") || null;
+  } catch { return null; }
+}
+
+async function laadVers(versie) {
+  // Eén poging per versie per tabblad: als de server nog even oude bestanden geeft, geen herlaadlus.
+  try { sessionStorage.setItem(SS_HERLADEN, versie); } catch {}
+  await bewaar();
+  try {
+    const regs = (await navigator.serviceWorker?.getRegistrations?.()) || [];
+    await Promise.all(regs.map((r) => r.unregister()));
+  } catch {}
+  try { await Promise.all((await caches.keys()).map((k) => caches.delete(k))); } catch {}
+  // cache "reload" haalt elk bestand vers op en vervangt meteen de kopie in de HTTP-cache van de browser.
+  await Promise.all(APP_BESTANDEN.map((b) => fetch(b, { cache: "reload" }).catch(() => {})));
+  location.reload();
+}
+
+function wordtBewerkt() {
+  const a = document.activeElement;
+  return !!(a && (a.matches("input, textarea, select") || a.isContentEditable)) || !!$("#dialoog")?.open;
+}
+
+/* opStart: bij het openen meteen vers laden. Later (tabblad weer zichtbaar, elk half uur) alleen als je niet
+   midden in iets zit; anders een melding met een knop. */
+async function controleerVersie(opStart = false) {
+  const versie = await serverVersie();
+  if (!versie || versie === APP_VERSIE) return false;
+  let alGeprobeerd = null;
+  try { alGeprobeerd = sessionStorage.getItem(SS_HERLADEN); } catch {}
+  if (alGeprobeerd === versie) return false;
+  if (opStart || !wordtBewerkt()) { await laadVers(versie); return true; }
+  if (!ui.versieGemeld) {
+    ui.versieGemeld = true;
+    toast(_("Er is een nieuwe versie van DoDay ({versie}).", { versie }), { label: _("Nu laden"), doe: () => laadVers(versie) });
+  }
+  return false;
 }
 
 /* ================= Opstarten ================= */
@@ -2163,7 +2214,10 @@ async function start() {
   openUitHash();
   window.addEventListener("hashchange", openUitHash);
   synchroniseer();
+  if (await controleerVersie(true)) return;
   if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") controleerVersie(); });
+  setInterval(() => controleerVersie(), 30 * 60 * 1000);
 }
 
 start();

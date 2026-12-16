@@ -79,7 +79,7 @@ npm test       # node --test test/*.test.js
 - `app.js` is de interface, `i18n.js` de vertaling (Nederlandse tekst als sleutel, Engelse woordenlijst), `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
 - `mcp/server.js` is de MCP-server (stdio, zonder dependencies), `mcp/brug.js` de lokale brug en `mcp/opslag.js` regelt het bestand met vergrendeling.
 
-**Versies**: `APP_VERSIE` in `app.js` volgt `bestaansjaar.maand.releasenr`. Verhoog bij elke release ook `CACHE_VERSIE` in `sw.js`, zodat geïnstalleerde apps de nieuwe bestanden ophalen.
+**Versies**: het versienummer staat op vier plekken die gelijk moeten blijven (een test bewaakt dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html` en `versie.json`. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij alle caches en de service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat linksonder in de zijbalk.
 
 ## Foto's
 

@@ -160,6 +160,9 @@ const EN = {
   "Persoon toevoegen": "Add person",
   "Je taken staan alleen in deze browser.": "Your tasks are stored only in this browser.",
   "Back-up downloaden": "Download backup",
+  "Versie van DoDay": "DoDay version",
+  "Er is een nieuwe versie van DoDay ({versie}).": "A new version of DoDay is available ({versie}).",
+  "Nu laden": "Load now",
 
   // Kop en werkbalk
   "Naam van de categorie": "Category name",

@@ -631,7 +631,7 @@ function renderZijbalk() {
     <div class="zijbalk-voet">
       <p>${_("Je taken staan alleen in deze browser.")}</p>
       <button data-actie="backup">${_("Back-up downloaden")}</button>
-      <div class="zijbalk-versie" title="${_("Versie van DoDay")}">DoDay ${APP_VERSIE}</div>
+      <div class="zijbalk-versie" title="${_("Versie van DoDay")}">${APP_VERSIE}</div>
     </div>`;
 }
 

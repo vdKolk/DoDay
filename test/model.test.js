@@ -49,6 +49,21 @@ test("leesDatum begrijpt Nederlandse invoer", () => {
   assert.equal(leesDatum("", v), "");
 });
 
+test("leesDatum begrijpt ook Engelse invoer", () => {
+  const v = "2026-12-16"; // woensdag
+  assert.equal(leesDatum("today", v), v);
+  assert.equal(leesDatum("Tomorrow", v), "2026-12-17");
+  assert.equal(leesDatum("day after tomorrow", v), "2026-12-18");
+  assert.equal(leesDatum("next week", v), "2026-12-23");
+  assert.equal(leesDatum("fri", v), "2026-12-18");
+  assert.equal(leesDatum("mon", v), "2026-12-21");
+  assert.equal(leesDatum("wed", v), "2026-12-23");
+  assert.equal(leesDatum("sunday", v), "2026-12-20");
+  assert.equal(leesDatum("Thursday", v), "2026-12-17");
+  assert.equal(leesDatum("none", v), "");
+  assert.equal(leesDatum("t", v), null); // geen dubbelzinnige losse letters in het Engels
+});
+
 test("zetTerug maakt de stand gelijk aan de back-up, ook na samenvoegen met oude kopie", () => {
   const oud = leegDocument();
   const cat = maakCategorie(oud, "Werk");

@@ -422,19 +422,22 @@ export function plusDagen(iso, n) {
 
 const WEEKDAGEN = ["zo", "ma", "di", "wo", "do", "vr", "za"];
 const WEEKDAGEN_VOL = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"];
+const WEEKDAGEN_EN = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const WEEKDAGEN_EN_VOL = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
 /* Leest een deadline zoals iemand hem typt: "vandaag", "morgen", "vr", "+3", "14-1", "14/01/2027",
-   "1401", "2027-01-14". Geeft "" voor leeg, null voor onleesbaar, anders jjjj-mm-dd. */
+   "1401", "2027-01-14". Engels mag ook, los van de taalinstelling: "today", "tomorrow", "fri", "next week".
+   Geeft "" voor leeg, null voor onleesbaar, anders jjjj-mm-dd. */
 export function leesDatum(invoer, vandaag = isoDag()) {
   const s = String(invoer ?? "").trim().toLowerCase();
-  if (!s || s === "geen") return "";
-  if (s === "vandaag" || s === "v") return vandaag;
-  if (s === "morgen" || s === "m") return plusDagen(vandaag, 1);
-  if (s === "overmorgen") return plusDagen(vandaag, 2);
-  if (s === "volgende week") return plusDagen(vandaag, 7);
+  if (!s || s === "geen" || s === "none") return "";
+  if (s === "vandaag" || s === "v" || s === "today") return vandaag;
+  if (s === "morgen" || s === "m" || s === "tomorrow") return plusDagen(vandaag, 1);
+  if (s === "overmorgen" || s === "day after tomorrow") return plusDagen(vandaag, 2);
+  if (s === "volgende week" || s === "next week") return plusDagen(vandaag, 7);
   let r;
   if ((r = s.match(/^\+(\d{1,3})$/))) return plusDagen(vandaag, Number(r[1]));
-  const wd = WEEKDAGEN.indexOf(s) >= 0 ? WEEKDAGEN.indexOf(s) : WEEKDAGEN_VOL.indexOf(s);
+  const wd = [WEEKDAGEN, WEEKDAGEN_VOL, WEEKDAGEN_EN, WEEKDAGEN_EN_VOL].map((l) => l.indexOf(s)).find((i) => i >= 0) ?? -1;
   if (wd >= 0) {
     const [j, m, d] = vandaag.split("-").map(Number);
     const huidig = new Date(j, m - 1, d).getDay();

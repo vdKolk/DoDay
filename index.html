@@ -14,6 +14,10 @@
 <script>
   // Licht/donker direct toepassen, vóór de eerste weergave (zie pasKleurModusToe in app.js).
   try {
+    // Taal (zie i18n.js): "auto" = Nederlands als de browser Nederlands is, anders Engels.
+    var taal = (localStorage.getItem("doday-taal") || "auto").replace(/"/g, "");
+    if (taal !== "nl" && taal !== "en") taal = String(navigator.language || "").toLowerCase().indexOf("nl") === 0 ? "nl" : "en";
+    document.documentElement.lang = taal;
     // De intro (zonsopgang) alleen bij het eerste bezoek; app.js zet doday-intro daarna.
     if (localStorage.getItem("doday-intro")) document.documentElement.classList.add("geen-intro");
     var w = localStorage.getItem("doday-kleurmodus");
@@ -52,8 +56,14 @@
     <div class="intro-tag">Jouw dag, overzichtelijk.</div>
   </div>
 </div>
+<script>
+  if (document.documentElement.lang === "en") {
+    document.getElementById("intro").title = "Click to skip";
+    document.querySelector("#intro .intro-tag").textContent = "Your day, at a glance.";
+  }
+</script>
 <div id="app"></div>
-<noscript>DoDay heeft JavaScript nodig.</noscript>
+<noscript>DoDay heeft JavaScript nodig. DoDay needs JavaScript.</noscript>
 <script type="module" src="app.js"></script>
 </body>
 </html>

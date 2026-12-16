@@ -13,9 +13,12 @@ import {
   leegDocument, normaliseer, samenvoegen, gelijk, nu, nieuwId, isoDag, plusDagen, leesDatum,
   actieveCategorieen, actieveTaken, actieveSecties, maakCategorie, maakSectie, maakTaak, maakReactie,
   werkTaakBij, verwijderItem, zetTerug, werkvolgorde, KLEUREN,
+  actievePersonen, zoekPersoon, maakPersoon, hernoemPersoon, verwijderPersoon,
 } from "./model.js";
+// _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
+import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 
-const APP_VERSIE = "1.12.5"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const APP_VERSIE = "1.13.0"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -53,7 +56,7 @@ const ui = {
   snel: null,                // groep waarin "taak toevoegen" openstaat
   snelTekst: {},             // getypte tekst per groep (gaat niet verloren bij wisselen)
   pop: null,                 // open uitklapper: { soort, id, x, y, b, boven, maand }
-  hernoem: null,             // { soort: "cat"|"sectie", id, plek, tekst }
+  hernoem: null,             // { soort: "cat"|"sectie"|"persoon", id, plek, tekst }
   nieuweSectie: null,        // { tekst }
   reactieTekst: "",
   zijbalkOpen: false,        // smal scherm: zijbalk als laag
@@ -72,16 +75,14 @@ const koppeling = { status: "onbekend", stempel: null, gewijzigd: false, bezig: 
 const $ = (sel, el = document) => el.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const veiligeKleur = (k) => (/^#[0-9a-fA-F]{6}$/.test(k) ? k : KLEUREN[0]);
-const MAANDEN = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
-const MAANDEN_VOL = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
-const DAGEN = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"];
+// Nederlandse weergavenamen; _() vertaalt ze bij het tonen.
 const PRIO = { laag: "Laag", normaal: "Normaal", hoog: "Hoog" };
 const STATUS = { open: "Te doen", bezig: "Bezig", klaar: "Afgerond" };
 const SORTEER = { handmatig: "Handmatig", deadline: "Deadline", prioriteit: "Prioriteit", naam: "Naam" };
 const FILTER = { open: "Openstaande taken", alles: "Alle taken", klaar: "Afgeronde taken" };
 
 const mijnNaam = () => (ls.get(LS.naam, "") || "").trim();
-const wieNaam = (w) => (w === "ik" || w === "Ik" ? (mijnNaam() || "Ik") : w);
+const wieNaam = (w) => (w === "ik" || w === "Ik" ? (mijnNaam() || _("Ik")) : w);
 function initialen(naam) {
   const delen = String(naam).trim().split(/\s+/).filter(Boolean);
   return ((delen[0]?.[0] || "?") + (delen.length > 1 ? delen.at(-1)[0] : "")).toUpperCase();
@@ -96,14 +97,20 @@ function avatar(wie, groot = false) {
 }
 
 function datumUitIso(iso) { const [j, m, d] = iso.split("-").map(Number); return new Date(j, m - 1, d); }
+const hoofdletter = (s) => s.replace(/^./, (c) => c.toUpperCase());
+/* Korte datum ("16 dec" of "Dec 16"); het jaartal alleen als het niet dit jaar is. */
+function datumKort(d, metJaar = d.getFullYear() !== new Date().getFullYear()) {
+  const v = { dag: d.getDate(), maand: namen().maanden[d.getMonth()], jaar: d.getFullYear() };
+  return metJaar ? _("{dag} {maand} {jaar}", v) : _("{dag} {maand}", v);
+}
 function deadlineTekst(iso) {
   const v = isoDag();
-  if (iso === v) return "Vandaag";
-  if (iso === plusDagen(v, 1)) return "Morgen";
-  if (iso === plusDagen(v, -1)) return "Gisteren";
+  if (iso === v) return _("Vandaag");
+  if (iso === plusDagen(v, 1)) return _("Morgen");
+  if (iso === plusDagen(v, -1)) return _("Gisteren");
   const d = datumUitIso(iso);
-  if (iso > v && iso <= plusDagen(v, 6)) return DAGEN[d.getDay()].replace(/^./, (c) => c.toUpperCase());
-  return `${d.getDate()} ${MAANDEN[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""}`;
+  if (iso > v && iso <= plusDagen(v, 6)) return hoofdletter(namen().dagen[d.getDay()]);
+  return datumKort(d);
 }
 function deadlineKlasse(t) {
   if (!t.deadline || t.status === "klaar") return "";
@@ -112,15 +119,19 @@ function deadlineKlasse(t) {
 }
 const deadlineHtml = (t) => (t.deadline ? `<span class="deadline ${deadlineKlasse(t)}">${deadlineTekst(t.deadline)}</span>` : "");
 const twee = (n) => String(n).padStart(2, "0");
-function tijdstip(iso) { const d = new Date(iso); return `${twee(d.getDate())}-${twee(d.getMonth() + 1)}-${d.getFullYear()} ${twee(d.getHours())}:${twee(d.getMinutes())}`; }
+const klok = (d) => `${twee(d.getHours())}:${twee(d.getMinutes())}`;
+function tijdstip(iso) {
+  const d = new Date(iso);
+  return _("{dd}-{mm}-{jaar} {tijd}", { dd: twee(d.getDate()), mm: twee(d.getMonth() + 1), jaar: d.getFullYear(), tijd: klok(d), datum: datumKort(d, true) });
+}
 function relatief(iso) {
-  const d = new Date(iso), min = (Date.now() - d) / 60000, uur = `${twee(d.getHours())}:${twee(d.getMinutes())}`;
-  if (min < 1) return "zojuist";
-  if (min < 60) return `${Math.floor(min)} min geleden`;
+  const d = new Date(iso), min = (Date.now() - d) / 60000, uur = klok(d);
+  if (min < 1) return _("zojuist");
+  if (min < 60) return _("{n} min geleden", { n: Math.floor(min) });
   const dag = isoDag(d);
-  if (dag === isoDag()) return `vandaag om ${uur}`;
-  if (dag === plusDagen(isoDag(), -1)) return `gisteren om ${uur}`;
-  return `${d.getDate()} ${MAANDEN[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""} om ${uur}`;
+  if (dag === isoDag()) return _("vandaag om {uur}", { uur });
+  if (dag === plusDagen(isoDag(), -1)) return _("gisteren om {uur}", { uur });
+  return _("{datum} om {uur}", { datum: datumKort(d), uur });
 }
 function hash(s) { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); }
 const linkify = (escaped) => escaped.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
@@ -131,23 +142,25 @@ const taakLink = (id) => `${location.origin}${location.pathname}#taak=${id}`;
 function claudeVerwijzing(t) {
   const c = catVan(effCat(t)), s = sectieVan(effSectie(t));
   const meta = [];
-  if (c) meta.push(`Categorie: ${c.naam}${s ? " › " + s.naam : ""}`);
-  if (t.deadline) meta.push(`Deadline: ${datumUitIso(t.deadline).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" })}`);
-  if (t.prioriteit) meta.push(`Prioriteit: ${PRIO[t.prioriteit].toLowerCase()}`);
-  meta.push(`Status: ${STATUS[t.status].toLowerCase()}`);
-  if (t.toegewezen) meta.push(`Toegewezen aan: ${wieNaam(t.toegewezen)}`);
-  const regels = [`DoDay-taak "${t.titel}" (id: ${t.id})`, meta.join(" · ")];
+  if (c) meta.push(_("Categorie: {naam}", { naam: c.naam + (s ? " › " + s.naam : "") }));
+  if (t.deadline) meta.push(_("Deadline: {datum}", { datum: datumUitIso(t.deadline).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" }) }));
+  if (t.prioriteit) meta.push(_("Prioriteit: {prio}", { prio: _(PRIO[t.prioriteit]).toLowerCase() }));
+  meta.push(_("Status: {status}", { status: _(STATUS[t.status]).toLowerCase() }));
+  if (t.toegewezen) meta.push(_("Toegewezen aan: {wie}", { wie: wieNaam(t.toegewezen) }));
+  const regels = [_('DoDay-taak "{titel}" (id: {id})', { titel: t.titel, id: t.id }), meta.join(" · ")];
   if (t.notitie.trim()) regels.push("", t.notitie.trim());
-  if (t.subtaken.length) regels.push("", "Subtaken:", ...t.subtaken.map((x) => `- [${x.klaar ? "x" : " "}] ${x.titel}`));
-  regels.push("", `Gebruik de DoDay-MCP om deze taak op te halen of op te pakken (taak: "${t.id}").`);
-  if (/^https?:$/.test(location.protocol)) regels.push(`Openen in DoDay: ${taakLink(t.id)}`);
+  if (t.subtaken.length) regels.push("", _("Subtaken:"), ...t.subtaken.map((x) => `- [${x.klaar ? "x" : " "}] ${x.titel}`));
+  regels.push("", _('Gebruik de DoDay-MCP om deze taak op te halen of op te pakken (taak: "{id}").', { id: t.id }));
+  if (/^https?:$/.test(location.protocol)) regels.push(_("Openen in DoDay: {link}", { link: taakLink(t.id) }));
   return regels.join("\n");
 }
-const claudeKnop = (t) => `<button class="claude-knop" data-actie="claude-kopie" data-id="${esc(t.id)}" title="Verwijzing voor Claude kopiëren (c)" aria-label="Verwijzing voor Claude kopiëren">${IC.claude}</button>`;
+const claudeKnop = (t) => `<button class="claude-knop" data-actie="claude-kopie" data-id="${esc(t.id)}" title="${_("Verwijzing voor Claude kopiëren (c)")}" aria-label="${_("Verwijzing voor Claude kopiëren")}">${IC.claude}</button>`;
 
 const taakVan = (id) => doc.taken.find((t) => t.id === id && !t.verwijderd);
 const catVan = (id) => (id ? doc.categorieen.find((c) => c.id === id && !c.verwijderd) : null);
 const sectieVan = (id) => (id ? doc.secties.find((x) => x.id === id && !x.verwijderd) : null);
+const persoonVan = (id) => (id ? (doc.personen || []).find((x) => x.id === id && !x.verwijderd) : null);
+const naamVan = (soort, id) => (soort === "cat" ? catVan(id) : soort === "persoon" ? persoonVan(id) : sectieVan(id));
 /* Verwijzing naar een verdwenen categorie/sectie telt als "zonder" (de taak blijft dan altijd zichtbaar). */
 const effCat = (t) => (catVan(t.categorieId) ? t.categorieId : null);
 function effSectie(t) { const c = effCat(t); const s = sectieVan(t.sectieId); return c && s && s.categorieId === c ? s.id : null; }
@@ -221,7 +234,7 @@ async function bewaar() {
     const samen = samenvoegen(doc, opgeslagen);
     if (!gelijk(samen, doc)) { doc = samen; koppeling.gewijzigd = true; renderVanBuiten(); }
   } catch (e) {
-    toast(`Opslaan mislukt: ${e.message}`);
+    toast(_("Opslaan mislukt: {fout}", { fout: e.message }));
   }
 }
 
@@ -320,33 +333,36 @@ function maakBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   ls.set(LS.backup, { hash: hash(JSON.stringify(doc)), datum: new Date().toISOString() });
   renderIndicatoren();
-  toast("Back-up gedownload. Bewaar het bestand op een veilige plek.");
+  toast(_("Back-up gedownload. Bewaar het bestand op een veilige plek."));
 }
 
 async function zetBackupTerug(bestand) {
   let backup;
   try { backup = normaliseer(JSON.parse(await bestand.text())); }
-  catch (e) { toast(`Dit bestand is geen DoDay-back-up (${e.message}).`); return; }
+  catch (e) { toast(_("Dit bestand is geen DoDay-back-up ({fout}).", { fout: e.message })); return; }
   const aantal = actieveTaken(backup).length, cats = actieveCategorieen(backup).length;
   const keuze = await dialoog({
-    titel: "Back-up terugzetten?",
-    tekst: `<p>In <b>${esc(bestand.name)}</b> staan ${aantal} taken en ${cats} categorieën.</p>
-      <p>Je huidige takenlijst wordt hierdoor <b>vervangen</b>: taken die niet in de back-up staan, verdwijnen. Maak eventueel eerst een back-up van de huidige stand.</p>`,
-    knoppen: [{ label: "Annuleren", waarde: null }, { label: "Terugzetten", waarde: "ja", soort: "gevaar" }],
+    titel: _("Back-up terugzetten?"),
+    tekst: `<p>${_("In <b>{bestand}</b> staan {taken} en {cats}.", { bestand: esc(bestand.name), taken: _n(aantal, "{n} taak", "{n} taken"), cats: _n(cats, "{n} categorie", "{n} categorieën") })}</p>
+      <p>${_("Je huidige takenlijst wordt hierdoor <b>vervangen</b>: taken die niet in de back-up staan, verdwijnen. Maak eventueel eerst een back-up van de huidige stand.")}</p>`,
+    knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Terugzetten"), waarde: "ja", soort: "gevaar" }],
   });
   if (keuze !== "ja") return;
   ui.open = null;
   wijzig(() => { doc = zetTerug(doc, backup); });
   ls.set(LS.backup, { hash: hash(JSON.stringify(doc)), datum: new Date().toISOString() });
   renderIndicatoren();
-  toast("Back-up teruggezet.");
+  toast(_("Back-up teruggezet."));
 }
 
 /* ================= Groepen per weergave ================= */
 function weergaveGeldig() {
   if (ui.weergave.startsWith("cat:") && !catVan(ui.weergave.slice(4))) ui.weergave = "mijn";
-  if (!["start", "mijn", "claude", "geen"].includes(ui.weergave) && !ui.weergave.startsWith("cat:")) ui.weergave = "start";
+  if (ui.weergave.startsWith("persoon:") && !persoonVan(ui.weergave.slice(8))) ui.weergave = "mijn";
+  if (!["start", "mijn", "claude", "geen"].includes(ui.weergave) && !ui.weergave.startsWith("cat:") && !ui.weergave.startsWith("persoon:")) ui.weergave = "start";
 }
+const isPersoonWeergave = () => ui.weergave.startsWith("persoon:");
+const huidigePersoon = () => (isPersoonWeergave() ? persoonVan(ui.weergave.slice(8)) : null);
 const isCatWeergave = () => ui.weergave.startsWith("cat:");
 const huidigeCatId = () => (isCatWeergave() ? ui.weergave.slice(4) : null);
 const layoutVoorWeergave = () => (ui.weergave === "start" || ui.zoek.trim() ? "lijst" : ui.layout);
@@ -374,12 +390,14 @@ function scopeTaken() {
   if (ui.weergave === "claude") return taken.filter((t) => t.toegewezen === CLAUDE);
   if (ui.weergave === "geen") return taken.filter((t) => !effCat(t));
   if (isCatWeergave()) return taken.filter((t) => effCat(t) === huidigeCatId());
+  if (isPersoonWeergave()) return taken.filter((t) => t.toegewezen === huidigePersoon()?.naam);
   return taken;
 }
 function scopeNieuw() {
   if (ui.weergave === "claude") return { toegewezen: CLAUDE };
   if (ui.weergave === "geen") return { categorieId: null };
   if (isCatWeergave()) return { categorieId: huidigeCatId() };
+  if (isPersoonWeergave()) return { toegewezen: huidigePersoon()?.naam || null };
   return {};
 }
 
@@ -391,7 +409,7 @@ function berekenGroepen() {
   if (z) {
     const gevonden = actieveTaken(doc).filter((t) => t.titel.toLowerCase().includes(z) || t.notitie.toLowerCase().includes(z)
       || t.subtaken.some((s) => s.titel.toLowerCase().includes(z)) || t.reacties.some((r) => r.tekst.toLowerCase().includes(z)));
-    return [{ sleutel: "zoek", titel: `Resultaten voor “${ui.zoek.trim()}”`, taken: sorteer(gevonden), nieuw: null, sorteerbaar: false }];
+    return [{ sleutel: "zoek", titel: _("Resultaten voor “{zoek}”", { zoek: ui.zoek.trim() }), taken: sorteer(gevonden), nieuw: null, sorteerbaar: false }];
   }
   if (ui.weergave === "start") return [{ sleutel: "start", titel: "", taken: [], nieuw: {}, sorteerbaar: false }];
   if (ui.layout === "kalender") return kalenderGroepen();
@@ -404,7 +422,7 @@ function berekenGroepen() {
     const zonderAlle = scope.filter((t) => !effSectie(t));
     const groepen = [];
     if (zonderAlle.length || !secties.length) {
-      groepen.push({ sleutel: `sx:${catId}:`, titel: secties.length ? "Zonder sectie" : "Taken", taken: sorteer(zonderAlle.filter(zichtbaar)), nieuw: { categorieId: catId, sectieId: null }, sorteerbaar: handmatig });
+      groepen.push({ sleutel: `sx:${catId}:`, titel: secties.length ? _("Zonder sectie") : _("Taken"), taken: sorteer(zonderAlle.filter(zichtbaar)), nieuw: { categorieId: catId, sectieId: null }, sorteerbaar: handmatig });
     }
     for (const s of secties) {
       groepen.push({ sleutel: `sx:${catId}:${s.id}`, titel: s.naam, sectie: s, taken: sorteer(scope.filter((t) => effSectie(t) === s.id && zichtbaar(t))), nieuw: { categorieId: catId, sectieId: s.id }, sorteerbaar: handmatig });
@@ -415,35 +433,44 @@ function berekenGroepen() {
   if (ui.weergave === "claude") {
     const status = (t) => ui.netAfgerond.get(t.id) || t.status;
     const groepen = [
-      { sleutel: "cl:bezig", titel: "Bezig", kleur: "var(--blauw)", taken: sorteer(scope.filter((t) => status(t) === "bezig")), nieuw: { toegewezen: CLAUDE, status: "bezig" }, sorteerbaar: handmatig },
-      { sleutel: "cl:open", titel: "Te doen", taken: sorteer(scope.filter((t) => status(t) === "open")), nieuw: { toegewezen: CLAUDE, status: "open" }, sorteerbaar: handmatig },
+      { sleutel: "cl:bezig", titel: _("Bezig"), kleur: "var(--blauw)", taken: sorteer(scope.filter((t) => status(t) === "bezig")), nieuw: { toegewezen: CLAUDE, status: "bezig" }, sorteerbaar: handmatig },
+      { sleutel: "cl:open", titel: _("Te doen"), taken: sorteer(scope.filter((t) => status(t) === "open")), nieuw: { toegewezen: CLAUDE, status: "open" }, sorteerbaar: handmatig },
     ];
-    if (ui.filter !== "open") groepen.push({ sleutel: "cl:klaar", titel: "Afgerond", kleur: "var(--groen)", taken: scope.filter((t) => status(t) === "klaar").sort((a, b) => (b.afgerond || "").localeCompare(a.afgerond || "")), nieuw: { toegewezen: CLAUDE, status: "klaar" }, sorteerbaar: false });
+    if (ui.filter !== "open") groepen.push({ sleutel: "cl:klaar", titel: _("Afgerond"), kleur: "var(--groen)", taken: scope.filter((t) => status(t) === "klaar").sort((a, b) => (b.afgerond || "").localeCompare(a.afgerond || "")), nieuw: { toegewezen: CLAUDE, status: "klaar" }, sorteerbaar: false });
     if (ui.filter === "klaar") return groepen.slice(2);
     return groepen;
   }
 
   if (ui.weergave === "geen") {
-    return [{ sleutel: "geen", titel: "Taken", taken: sorteer(scope.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig }];
+    return [{ sleutel: "geen", titel: _("Taken"), taken: sorteer(scope.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig }];
   }
 
-  // Mijn taken
-  if (ui.groep === "deadline") {
-    const v = isoDag(), week = plusDagen(v, 7);
-    const zicht = scope.filter(zichtbaar);
-    const opDatum = (lijst) => lijst.sort((a, b) => isAfgerond(a) - isAfgerond(b) || a.deadline.localeCompare(b.deadline) || a.volgorde - b.volgorde);
-    return [
-      { sleutel: "dl:laat", titel: "Te laat", kleur: "var(--rood)", taken: opDatum(zicht.filter((t) => t.deadline && t.deadline < v)), nieuw: null, sorteerbaar: false, verbergLeeg: true },
-      { sleutel: "dl:vandaag", titel: "Vandaag", taken: opDatum(zicht.filter((t) => t.deadline === v)), nieuw: { deadline: v }, sorteerbaar: false },
-      { sleutel: "dl:week", titel: "Komende 7 dagen", taken: opDatum(zicht.filter((t) => t.deadline > v && t.deadline <= week)), nieuw: { deadline: plusDagen(v, 1) }, sorteerbaar: false },
-      { sleutel: "dl:later", titel: "Later", taken: opDatum(zicht.filter((t) => t.deadline > week)), nieuw: null, sorteerbaar: false, verbergLeeg: true },
-      { sleutel: "dl:geen", titel: "Zonder deadline", taken: sorteer(zicht.filter((t) => !t.deadline)), nieuw: { deadline: null }, sorteerbaar: handmatig },
-    ].filter((g) => !g.verbergLeeg || g.taken.length);
-  }
+  // Mijn taken en de taken van een persoon
+  const metPersoon = (groepen) => (isPersoonWeergave()
+    ? groepen.map((g) => ({ ...g, nieuw: g.nieuw ? { ...g.nieuw, ...scopeNieuw() } : null }))
+    : groepen);
+  if (ui.groep === "deadline") return metPersoon(deadlineGroepen(scope, handmatig));
+  return metPersoon(categorieGroepen(scope, handmatig));
+}
+
+function deadlineGroepen(scope, handmatig) {
+  const v = isoDag(), week = plusDagen(v, 7);
+  const zicht = scope.filter(zichtbaar);
+  const opDatum = (lijst) => lijst.sort((a, b) => isAfgerond(a) - isAfgerond(b) || a.deadline.localeCompare(b.deadline) || a.volgorde - b.volgorde);
+  return [
+    { sleutel: "dl:laat", titel: _("Te laat"), kleur: "var(--rood)", taken: opDatum(zicht.filter((t) => t.deadline && t.deadline < v)), nieuw: null, sorteerbaar: false, verbergLeeg: true },
+    { sleutel: "dl:vandaag", titel: _("Vandaag"), taken: opDatum(zicht.filter((t) => t.deadline === v)), nieuw: { deadline: v }, sorteerbaar: false },
+    { sleutel: "dl:week", titel: _("Komende 7 dagen"), taken: opDatum(zicht.filter((t) => t.deadline > v && t.deadline <= week)), nieuw: { deadline: plusDagen(v, 1) }, sorteerbaar: false },
+    { sleutel: "dl:later", titel: _("Later"), taken: opDatum(zicht.filter((t) => t.deadline > week)), nieuw: null, sorteerbaar: false, verbergLeeg: true },
+    { sleutel: "dl:geen", titel: _("Zonder deadline"), taken: sorteer(zicht.filter((t) => !t.deadline)), nieuw: { deadline: null }, sorteerbaar: handmatig },
+  ].filter((g) => !g.verbergLeeg || g.taken.length);
+}
+
+function categorieGroepen(scope, handmatig) {
   const groepen = [];
   const cats = actieveCategorieen(doc);
   const zonder = scope.filter((t) => !effCat(t));
-  if (zonder.length || !cats.length) groepen.push({ sleutel: "c:", titel: "Zonder categorie", taken: sorteer(zonder.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig });
+  if (zonder.length || !cats.length) groepen.push({ sleutel: "c:", titel: _("Zonder categorie"), taken: sorteer(zonder.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig });
   for (const c of cats) {
     groepen.push({ sleutel: `c:${c.id}`, titel: c.naam, kleur: veiligeKleur(c.kleur), cat: c, taken: sorteer(scope.filter((t) => effCat(t) === c.id && zichtbaar(t))), nieuw: { categorieId: c.id }, sorteerbaar: handmatig });
   }
@@ -507,30 +534,39 @@ function pasHoogteAan(ta) { ta.style.height = "auto"; ta.style.height = ta.scrol
 
 function renderTopbar() {
   $("#topbar").innerHTML = `
-    <button class="topknop" data-actie="zijbalk" aria-label="Zijbalk tonen of verbergen">${IC.menu}</button>
-    <div class="brand" data-actie="weergave" data-weergave="start" title="Start">
+    <button class="topknop" data-actie="zijbalk" aria-label="${_("Zijbalk tonen of verbergen")}">${IC.menu}</button>
+    <div class="brand" data-actie="weergave" data-weergave="start" title="${_("Start")}">
       <img class="brand-mark" src="icons/icon.svg" alt=""><div class="brand-title">Do<span>Day</span></div>
     </div>
-    <button class="nieuw-knop" data-pop="nieuw">${IC.plus}<span>Nieuw</span></button>
-    <label class="zoekveld">${IC.zoek}<input type="search" id="zoek" data-fk="zoek" placeholder="Zoeken" autocomplete="off" aria-label="Zoeken in taken"><kbd>/</kbd></label>
+    <button class="nieuw-knop" data-pop="nieuw">${IC.plus}<span>${_("Nieuw")}</span></button>
+    <label class="zoekveld">${IC.zoek}<input type="search" id="zoek" data-fk="zoek" placeholder="${_("Zoeken")}" autocomplete="off" aria-label="${_("Zoeken in taken")}"><kbd>/</kbd></label>
     <div class="topbar-acties" id="indicatoren"></div>`;
+}
+
+/* Delen die alleen bij het opstarten en bij het wisselen van taal getekend worden. */
+function renderSkelet() {
+  document.documentElement.lang = taal;
+  $("#zijbalk").setAttribute("aria-label", _("Weergaven en categorieën"));
+  $("#paneel").setAttribute("aria-label", _("Taakdetails"));
+  renderTopbar();
+  $("#zoek").value = ui.zoek;
 }
 
 function renderIndicatoren() {
   const el = $("#indicatoren");
   if (!el) return;
   const st = koppeling.status;
-  const koppelTekst = { verbonden: "Claude gekoppeld", offline: "Claude offline", uit: "Koppeling uit", onbekend: "Koppelen…" }[st];
+  const koppelTekst = _({ verbonden: "Claude gekoppeld", offline: "Claude offline", uit: "Koppeling uit", onbekend: "Koppelen…" }[st]);
   const heeftData = doc.taken.length || doc.categorieen.length;
   const actueel = backupActueel();
   const b = ls.get(LS.backup, null);
   el.innerHTML = `
-    <button class="koppeling koppeling-${st}" data-actie="koppeling" title="${esc(st === "verbonden" ? `Gesynchroniseerd met ${koppeling.map || "de brug"}` : "Uitleg over de koppeling met Claude")}">
+    <button class="koppeling koppeling-${st}" data-actie="koppeling" title="${esc(st === "verbonden" ? _("Gesynchroniseerd met {map}", { map: koppeling.map || _("de brug") }) : _("Uitleg over de koppeling met Claude"))}">
       <span class="stip"></span><span class="verberg-smal">${koppelTekst}</span></button>
     ${heeftData ? `<button class="backup-indicator ${actueel ? "ok" : "let-op"}" data-actie="backup"
-        title="${esc(actueel ? `Alles staat in de back-up van ${b ? tijdstip(b.datum) : ""}` : "Er zijn wijzigingen die nog niet in een back-up staan. Klik om er een te downloaden.")}">
-        Back-up<span class="verberg-smal"> ${actueel ? "actueel" : "maken"}</span></button>` : ""}
-    <button class="top-avatar" data-pop="menu" title="${esc(mijnNaam() || "Instellingen")}" aria-label="Instellingen">${avatar("ik")}</button>`;
+        title="${esc(actueel ? _("Alles staat in de back-up van {tijd}", { tijd: b ? tijdstip(b.datum) : "" }) : _("Er zijn wijzigingen die nog niet in een back-up staan. Klik om er een te downloaden."))}">
+        ${_("Back-up")}<span class="verberg-smal"> ${actueel ? _("actueel") : _("maken")}</span></button>` : ""}
+    <button class="top-avatar" data-pop="menu" title="${esc(mijnNaam() || _("Instellingen"))}" aria-label="${_("Instellingen")}">${avatar("ik")}</button>`;
 }
 
 const catIcoon = (c, groot = false) => `<span class="cat-icoon${groot ? " groot" : ""}" style="background:${veiligeKleur(c.kleur)}">${esc(initialen(c.naam).slice(0, 1))}</span>`;
@@ -547,35 +583,53 @@ function renderZijbalk() {
       <span class="nav-icoon">${icoon}</span><span class="nav-label">${label}</span>${extra}</button>`;
   const cats = actieveCategorieen(doc);
   const zonder = open.filter((t) => !effCat(t));
+  const personen = actievePersonen(doc);
 
   $("#zijbalk").innerHTML = `
     <div class="nav">
-      ${navItem("start", IC.huis, "Start")}
-      ${navItem("mijn", IC.rondje, "Mijn taken", laat.length ? `<span class="telling rood" title="Te laat">${laat.length}</span>` : open.length ? `<span class="telling">${open.length}</span>` : "")}
-      ${navItem("claude", `<span class="claude-icoon">${IC.claude}</span>`, "Claude", voorClaude.length ? `<span class="telling">${voorClaude.length}</span>` : "", 'data-claude-drop title="Sleep een taak hierheen om hem aan Claude toe te wijzen"')}
+      ${navItem("start", IC.huis, _("Start"))}
+      ${navItem("mijn", IC.rondje, _("Mijn taken"), laat.length ? `<span class="telling rood" title="${_("Te laat")}">${laat.length}</span>` : open.length ? `<span class="telling">${open.length}</span>` : "")}
+      ${navItem("claude", `<span class="claude-icoon">${IC.claude}</span>`, "Claude", voorClaude.length ? `<span class="telling">${voorClaude.length}</span>` : "", `data-claude-drop title="${_("Sleep een taak hierheen om hem aan Claude toe te wijzen")}"`)}
     </div>
-    <div class="nav-kop"><span>Categorieën</span>
-      <button class="nav-kop-knop" data-actie="nieuwe-cat" title="Nieuwe categorie" aria-label="Nieuwe categorie">${IC.plus}</button></div>
+    <div class="nav-kop"><span>${_("Categorieën")}</span>
+      <button class="nav-kop-knop" data-actie="nieuwe-cat" title="${_("Nieuwe categorie")}" aria-label="${_("Nieuwe categorie")}">${IC.plus}</button></div>
     <div class="cat-lijst">
       ${cats.map((c) => {
         const n = open.filter((t) => effCat(t) === c.id).length;
         if (ui.hernoem?.soort === "cat" && ui.hernoem.id === c.id && ui.hernoem.plek === "zijbalk") {
-          return `<div class="cat-item">${catIcoon(c)}<input class="cat-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="Nieuwe naam"></div>`;
+          return `<div class="cat-item">${catIcoon(c)}<input class="cat-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="${_("Nieuwe naam")}"></div>`;
         }
         return `<div class="cat-item-houder">
           <div class="cat-item ${actief("cat:" + c.id)}" role="button" tabindex="0" data-actie="weergave" data-weergave="cat:${esc(c.id)}"
             draggable="true" data-cat-sleep="${esc(c.id)}" data-cat-drop="${esc(c.id)}">
             ${catIcoon(c)}<span class="nav-label">${esc(c.naam)}</span>${n ? `<span class="telling">${n}</span>` : ""}</div>
-          <button class="cat-meer" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="Opties voor ${esc(c.naam)}">${IC.puntjes}</button>
+          <button class="cat-meer" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="${_("Opties voor {naam}", { naam: esc(c.naam) })}">${IC.puntjes}</button>
         </div>`;
       }).join("")}
       ${zonder.length ? `<div class="cat-item-houder"><div class="cat-item ${actief("geen")}" role="button" tabindex="0" data-actie="weergave" data-weergave="geen" data-cat-drop="">
-        <span class="cat-icoon leeg"></span><span class="nav-label">Zonder categorie</span><span class="telling">${zonder.length}</span></div></div>` : ""}
-      <button class="nav-toevoegen" data-actie="nieuwe-cat">${IC.plus} Categorie toevoegen</button>
+        <span class="cat-icoon leeg"></span><span class="nav-label">${_("Zonder categorie")}</span><span class="telling">${zonder.length}</span></div></div>` : ""}
+      <button class="nav-toevoegen" data-actie="nieuwe-cat">${IC.plus} ${_("Categorie toevoegen")}</button>
+    </div>
+    <div class="nav-kop"><span>${_("Personen")}</span>
+      <button class="nav-kop-knop" data-actie="nieuwe-persoon" title="${_("Nieuwe persoon")}" aria-label="${_("Nieuwe persoon")}">${IC.plus}</button></div>
+    <div class="cat-lijst">
+      ${personen.map((p) => {
+        const n = open.filter((t) => t.toegewezen === p.naam).length;
+        if (ui.hernoem?.soort === "persoon" && ui.hernoem.id === p.id && ui.hernoem.plek === "zijbalk") {
+          return `<div class="cat-item">${avatar(p.naam)}<input class="cat-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="${_("Nieuwe naam")}"></div>`;
+        }
+        return `<div class="cat-item-houder">
+          <div class="cat-item persoon-item ${actief("persoon:" + p.id)}" role="button" tabindex="0" data-actie="weergave" data-weergave="persoon:${esc(p.id)}"
+            data-persoon-drop="${esc(p.id)}" title="${_("Sleep een taak hierheen om hem bij {naam} te leggen", { naam: esc(p.naam) })}">
+            ${avatar(p.naam)}<span class="nav-label">${esc(p.naam)}</span>${n ? `<span class="telling">${n}</span>` : ""}</div>
+          <button class="cat-meer" data-pop="persoon-menu" data-id="${esc(p.id)}" aria-label="${_("Opties voor {naam}", { naam: esc(p.naam) })}">${IC.puntjes}</button>
+        </div>`;
+      }).join("")}
+      <button class="nav-toevoegen" data-actie="nieuwe-persoon">${IC.plus} ${_("Persoon toevoegen")}</button>
     </div>
     <div class="zijbalk-voet">
-      <p>Je taken staan alleen in deze browser.</p>
-      <button data-actie="backup">Back-up downloaden</button>
+      <p>${_("Je taken staan alleen in deze browser.")}</p>
+      <button data-actie="backup">${_("Back-up downloaden")}</button>
     </div>`;
 }
 
@@ -602,32 +656,40 @@ function renderHoofd() {
 function renderKop() {
   const zoek = ui.zoek.trim();
   let icoon, titel, menu = "";
-  if (zoek) { icoon = `<span class="kop-icoon neutraal">${IC.zoek}</span>`; titel = `<h1>Zoeken</h1>`; }
+  if (zoek) { icoon = `<span class="kop-icoon neutraal">${IC.zoek}</span>`; titel = `<h1>${_("Zoeken")}</h1>`; }
   else if (isCatWeergave()) {
     const c = catVan(huidigeCatId());
     icoon = catIcoon(c, true);
     titel = ui.hernoem?.soort === "cat" && ui.hernoem.id === c.id && ui.hernoem.plek === "kop"
-      ? `<input class="kop-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="Naam van de categorie">`
-      : `<h1 class="klikbaar" data-actie="hernoem-cat" data-id="${esc(c.id)}" data-plek="kop" title="Klik om de naam te wijzigen">${esc(c.naam)}</h1>`;
-    menu = `<button class="icoonknop" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="Opties voor deze categorie">${IC.omlaag}</button>`;
-  } else if (ui.weergave === "claude") { icoon = `<span class="kop-icoon claude">${IC.claude}</span>`; titel = "<h1>Toegewezen aan Claude</h1>"; }
-  else if (ui.weergave === "geen") { icoon = `<span class="kop-icoon neutraal">${IC.lijst}</span>`; titel = "<h1>Zonder categorie</h1>"; }
-  else { icoon = avatar("ik", true); titel = "<h1>Mijn taken</h1>"; }
+      ? `<input class="kop-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="${_("Naam van de categorie")}">`
+      : `<h1 class="klikbaar" data-actie="hernoem-cat" data-id="${esc(c.id)}" data-plek="kop" title="${_("Klik om de naam te wijzigen")}">${esc(c.naam)}</h1>`;
+    menu = `<button class="icoonknop" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="${_("Opties voor deze categorie")}">${IC.omlaag}</button>`;
+  } else if (isPersoonWeergave()) {
+    const p = huidigePersoon();
+    icoon = avatar(p.naam, true);
+    titel = ui.hernoem?.soort === "persoon" && ui.hernoem.id === p.id && ui.hernoem.plek === "kop"
+      ? `<input class="kop-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="${_("Naam van de persoon")}">`
+      : `<h1 class="klikbaar" data-actie="hernoem-persoon" data-id="${esc(p.id)}" data-plek="kop" title="${_("Klik om de naam te wijzigen")}">${esc(p.naam)}</h1>`;
+    menu = `<button class="icoonknop" data-pop="persoon-menu" data-id="${esc(p.id)}" aria-label="${_("Opties voor deze persoon")}">${IC.omlaag}</button>`;
+  } else if (ui.weergave === "claude") { icoon = `<span class="kop-icoon claude">${IC.claude}</span>`; titel = `<h1>${_("Toegewezen aan Claude")}</h1>`; }
+  else if (ui.weergave === "geen") { icoon = `<span class="kop-icoon neutraal">${IC.lijst}</span>`; titel = `<h1>${_("Zonder categorie")}</h1>`; }
+  else { icoon = avatar("ik", true); titel = `<h1>${_("Mijn taken")}</h1>`; }
 
   const layout = layoutVoorWeergave();
-  const tab = (w, ic, l) => `<button class="tab ${layout === w ? "aan" : ""}" data-actie="layout" data-waarde="${w}" role="tab" aria-selected="${layout === w}">${ic} ${l}</button>`;
+  const tab = (w, ic, l) => `<button class="tab ${layout === w ? "aan" : ""}" data-actie="layout" data-waarde="${w}" role="tab" aria-selected="${layout === w}">${ic} ${_(l)}</button>`;
   const magToevoegen = ui.groepen.some((g) => g.nieuw && g.nieuw.status !== "klaar");
   return `
     <div class="kop-rij">${icoon}${titel}${menu}</div>
     ${zoek ? "" : `<div class="tabs" role="tablist">${tab("lijst", IC.lijst, "Lijst")}${tab("bord", IC.bord, "Bord")}${tab("kalender", IC.kalender, "Kalender")}</div>`}
     <div class="werkbalk">
       <div class="werkbalk-links">
-        ${magToevoegen ? `<div class="knopgroep"><button class="knop primair" data-actie="nieuwe-taak">${IC.plus} Taak toevoegen</button>${isCatWeergave() && layout !== "kalender" ? `<button class="knop primair knop-pijl" data-pop="toevoegen" aria-label="Meer toevoegen">${IC.omlaag}</button>` : ""}</div>` : ""}
+        ${magToevoegen ? `<div class="knopgroep"><button class="knop primair" data-actie="nieuwe-taak">${IC.plus} ${_("Taak toevoegen")}</button>${isCatWeergave() && layout !== "kalender" ? `<button class="knop primair knop-pijl" data-pop="toevoegen" aria-label="${_("Meer toevoegen")}">${IC.omlaag}</button>` : ""}</div>` : ""}
       </div>
       <div class="werkbalk-rechts">
-        ${zoek ? "" : `<button class="knop licht ${ui.filter !== "open" ? "actief" : ""}" data-pop="filter">${IC.filter} ${FILTER[ui.filter]}</button>`}
-        ${layout === "kalender" || zoek ? "" : `<button class="knop licht ${ui.sorteer !== "handmatig" ? "actief" : ""}" data-pop="sorteer">${IC.sorteer} Sorteren${ui.sorteer !== "handmatig" ? ": " + SORTEER[ui.sorteer] : ""}</button>`}
-        ${ui.weergave === "mijn" && layout !== "kalender" && !zoek ? `<button class="knop licht" data-pop="groep">${IC.groep} Groeperen: ${ui.groep === "deadline" ? "Deadline" : "Categorie"}</button>` : ""}
+        ${zoek ? "" : `<button class="knop licht ${ui.filter !== "open" ? "actief" : ""}" data-pop="filter">${IC.filter} ${_(FILTER[ui.filter])}</button>`}
+        ${layout === "kalender" || zoek ? "" : `<button class="knop licht ${ui.sorteer !== "handmatig" ? "actief" : ""}" data-pop="sorteer">${IC.sorteer} ${ui.sorteer !== "handmatig" ? _("Sorteren: {wijze}", { wijze: _(SORTEER[ui.sorteer]) }) : _("Sorteren")}</button>`}
+        ${(ui.weergave === "mijn" || isPersoonWeergave()) && layout !== "kalender" && !zoek ? `<button class="knop licht" data-pop="groep">${IC.groep} ${_("Groeperen: {wijze}", { wijze: ui.groep === "deadline" ? _("Deadline") : _("Categorie") })}</button>` : ""}
+
       </div>
     </div>`;
 }
@@ -635,7 +697,7 @@ function renderKop() {
 /* ---------- Lijst ---------- */
 function kolommen() {
   const k = ["naam", "toegewezen", "deadline", "prio", "status"];
-  if (ui.zoek.trim() || ui.weergave === "claude" || (ui.weergave === "mijn" && ui.groep === "deadline")) k.push("cat");
+  if (ui.zoek.trim() || ui.weergave === "claude" || ((ui.weergave === "mijn" || isPersoonWeergave()) && ui.groep === "deadline")) k.push("cat");
   return k;
 }
 const KOLOM_TITEL = { naam: "Taaknaam", toegewezen: "Toegewezen", deadline: "Deadline", prio: "Prioriteit", status: "Status", cat: "Categorie" };
@@ -647,7 +709,7 @@ function renderLijst() {
   const geenTaken = !actieveTaken(doc).length && !ui.zoek.trim();
   const magSectie = isCatWeergave() && !ui.zoek.trim();
   return `<div class="lijst" style="--kolommen:${sjabloon}">
-    <div class="lijst-kop">${k.map((x) => `<div class="kop-cel">${KOLOM_TITEL[x]}</div>`).join("")}</div>
+    <div class="lijst-kop">${k.map((x) => `<div class="kop-cel">${_(KOLOM_TITEL[x])}</div>`).join("")}</div>
     ${ui.groepen.map((g) => renderLijstGroep(g, k)).join("")}
     ${magSectie ? renderNieuweSectie("rij") : ""}
   </div>${geenTaken ? renderLeeg() : ""}`;
@@ -655,9 +717,9 @@ function renderLijst() {
 
 function sectieKopTitel(g) {
   if (g.sectie && ui.hernoem?.soort === "sectie" && ui.hernoem.id === g.sectie.id) {
-    return `<input class="sectie-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="Naam van de sectie">`;
+    return `<input class="sectie-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="${_("Naam van de sectie")}">`;
   }
-  if (g.sectie) return `<h2 class="klikbaar" data-actie="hernoem-sectie" data-id="${esc(g.sectie.id)}" title="Klik om de naam te wijzigen">${esc(g.titel)}</h2>`;
+  if (g.sectie) return `<h2 class="klikbaar" data-actie="hernoem-sectie" data-id="${esc(g.sectie.id)}" title="${_("Klik om de naam te wijzigen")}">${esc(g.titel)}</h2>`;
   if (g.cat) return `<h2 class="klikbaar" data-actie="weergave" data-weergave="cat:${esc(g.cat.id)}">${esc(g.titel)}</h2>`;
   return `<h2>${esc(g.titel)}</h2>`;
 }
@@ -667,24 +729,24 @@ function renderLijstGroep(g, k) {
   const magNieuw = g.nieuw && g.nieuw.status !== "klaar";
   return `<section class="groep" data-zone="${esc(g.sleutel)}">
     <div class="groep-kop">
-      <button class="inklap ${dicht ? "dicht" : ""}" data-actie="inklap" data-sleutel="${esc(g.sleutel)}" aria-label="${dicht ? "Uitklappen" : "Inklappen"}">${IC.omlaag}</button>
+      <button class="inklap ${dicht ? "dicht" : ""}" data-actie="inklap" data-sleutel="${esc(g.sleutel)}" aria-label="${dicht ? _("Uitklappen") : _("Inklappen")}">${IC.omlaag}</button>
       ${g.kleur ? `<span class="groep-stip" style="background:${g.kleur}"></span>` : ""}
       ${sectieKopTitel(g)}
       <span class="groep-telling">${g.taken.length || ""}</span>
       <span class="groep-acties">
-        ${magNieuw ? `<button class="icoonknop klein" data-actie="snel" data-sleutel="${esc(g.sleutel)}" title="Taak toevoegen" aria-label="Taak toevoegen">${IC.plus}</button>` : ""}
-        ${g.sectie ? `<button class="icoonknop klein" data-pop="sectie-menu" data-id="${esc(g.sectie.id)}" aria-label="Opties voor sectie">${IC.puntjes}</button>` : ""}
+        ${magNieuw ? `<button class="icoonknop klein" data-actie="snel" data-sleutel="${esc(g.sleutel)}" title="${_("Taak toevoegen")}" aria-label="${_("Taak toevoegen")}">${IC.plus}</button>` : ""}
+        ${g.sectie ? `<button class="icoonknop klein" data-pop="sectie-menu" data-id="${esc(g.sectie.id)}" aria-label="${_("Opties voor sectie")}">${IC.puntjes}</button>` : ""}
       </span>
     </div>
     ${dicht ? "" : `<div class="groep-rijen">
       ${g.taken.map((t) => renderRij(t, k)).join("")}
-      ${magNieuw ? renderSnel(g, "rij") : !g.taken.length ? `<div class="groep-leeg">Geen taken.</div>` : ""}
+      ${magNieuw ? renderSnel(g, "rij") : !g.taken.length ? `<div class="groep-leeg">${_("Geen taken.")}</div>` : ""}
     </div>`}
   </section>`;
 }
 
-function statusPill(t) { return `<span class="pill status-${t.status}">${STATUS[t.status]}</span>`; }
-function prioPill(t) { return t.prioriteit ? `<span class="pill prio-${t.prioriteit}">${PRIO[t.prioriteit]}</span>` : ""; }
+function statusPill(t) { return `<span class="pill status-${t.status}">${_(STATUS[t.status])}</span>`; }
+function prioPill(t) { return t.prioriteit ? `<span class="pill prio-${t.prioriteit}">${_(PRIO[t.prioriteit])}</span>` : ""; }
 function catPill(t) {
   const c = catVan(effCat(t));
   if (!c) return "";
@@ -694,14 +756,14 @@ function catPill(t) {
 
 function vinkKnop(t, klein = false) {
   const klaar = t.status === "klaar";
-  return `<button class="vink ${klaar ? "aan" : ""} ${klein ? "klein" : ""}" data-actie="vink" data-id="${esc(t.id)}" aria-label="${klaar ? "Weer openzetten" : "Afvinken"}" title="${klaar ? "Weer openzetten" : "Markeer als voltooid"}">${IC.vink}</button>`;
+  return `<button class="vink ${klaar ? "aan" : ""} ${klein ? "klein" : ""}" data-actie="vink" data-id="${esc(t.id)}" aria-label="${klaar ? _("Weer openzetten") : _("Afvinken")}" title="${klaar ? _("Weer openzetten") : _("Markeer als voltooid")}">${IC.vink}</button>`;
 }
 
 function kenmerken(t) {
   const k = [];
-  if (t.subtaken.length) k.push(`<span class="kenmerk" title="Subtaken">${t.subtaken.filter((s) => s.klaar).length}/${t.subtaken.length}${IC.subtaak}</span>`);
-  if (t.reacties.length) k.push(`<span class="kenmerk" title="Reacties">${t.reacties.length}${IC.reactie}</span>`);
-  if (t.notitie) k.push(`<span class="kenmerk" title="Heeft een beschrijving">${IC.notitie}</span>`);
+  if (t.subtaken.length) k.push(`<span class="kenmerk" title="${_("Subtaken")}">${t.subtaken.filter((s) => s.klaar).length}/${t.subtaken.length}${IC.subtaak}</span>`);
+  if (t.reacties.length) k.push(`<span class="kenmerk" title="${_("Reacties")}">${t.reacties.length}${IC.reactie}</span>`);
+  if (t.notitie) k.push(`<span class="kenmerk" title="${_("Heeft een beschrijving")}">${IC.notitie}</span>`);
   return k.join("");
 }
 
@@ -712,7 +774,7 @@ function renderCel(t, kolom) {
       return `<div class="cel cel-naam"><span class="greep" aria-hidden="true">${IC.greep}</span>${vinkKnop(t)}
         <span class="rij-titel">${esc(t.titel)}</span><span class="kenmerken">${kenmerken(t)}</span>
         <span class="rij-mobiel">${deadlineHtml(t)}</span>
-        ${claudeKnop(t)}<button class="details-knop" data-actie="open" data-id="${id}">Details ${IC.pijl}</button></div>`;
+        ${claudeKnop(t)}<button class="details-knop" data-actie="open" data-id="${id}">${_("Details")} ${IC.pijl}</button></div>`;
     case "toegewezen":
       return `<div class="cel cel-knop" data-pop="toegewezen" data-id="${id}">${t.toegewezen ? `${avatar(t.toegewezen)}<span class="cel-tekst">${esc(wieNaam(t.toegewezen))}</span>` : `<span class="cel-leeg">${avatar(null)}</span>`}</div>`;
     case "deadline":
@@ -736,23 +798,23 @@ function renderSnel(g, soort) {
   const sleutel = esc(g.sleutel);
   if (ui.snel === g.sleutel) {
     return `<div class="snel snel-${soort}"><span class="vink nep">${IC.vink}</span>
-      <input data-fk="snel:${sleutel}" data-snel="${sleutel}" value="${esc(ui.snelTekst[g.sleutel] || "")}" placeholder="Naam van de taak, Enter om toe te voegen" aria-label="Naam van de nieuwe taak" autocomplete="off"></div>`;
+      <input data-fk="snel:${sleutel}" data-snel="${sleutel}" value="${esc(ui.snelTekst[g.sleutel] || "")}" placeholder="${_("Naam van de taak, Enter om toe te voegen")}" aria-label="${_("Naam van de nieuwe taak")}" autocomplete="off"></div>`;
   }
-  return `<button class="snel-knop snel-knop-${soort}" data-actie="snel" data-sleutel="${sleutel}">${IC.plus} Taak toevoegen…</button>`;
+  return `<button class="snel-knop snel-knop-${soort}" data-actie="snel" data-sleutel="${sleutel}">${IC.plus} ${_("Taak toevoegen…")}</button>`;
 }
 
 function renderNieuweSectie(soort) {
   if (ui.nieuweSectie) {
-    return `<div class="nieuwe-sectie nieuwe-sectie-${soort}"><input data-fk="nieuwe-sectie" id="nieuweSectie" value="${esc(ui.nieuweSectie.tekst)}" placeholder="Naam van de sectie, Enter om toe te voegen" autocomplete="off" aria-label="Naam van de nieuwe sectie"></div>`;
+    return `<div class="nieuwe-sectie nieuwe-sectie-${soort}"><input data-fk="nieuwe-sectie" id="nieuweSectie" value="${esc(ui.nieuweSectie.tekst)}" placeholder="${_("Naam van de sectie, Enter om toe te voegen")}" autocomplete="off" aria-label="${_("Naam van de nieuwe sectie")}"></div>`;
   }
-  return `<button class="sectie-toevoegen sectie-toevoegen-${soort}" data-actie="nieuwe-sectie">${IC.plus} Sectie toevoegen</button>`;
+  return `<button class="sectie-toevoegen sectie-toevoegen-${soort}" data-actie="nieuwe-sectie">${IC.plus} ${_("Sectie toevoegen")}</button>`;
 }
 
 function renderLeeg() {
   return `<div class="leeg-staat">
     <div class="leeg-icoon">${IC.rondje}</div>
-    <h2>Begin met je eerste taak</h2>
-    <p>Klik op <b>Taak toevoegen</b> of druk op <kbd>n</kbd>. Maak in de zijbalk categorieën aan om je werk te ordenen, en verdeel ze in secties.</p>
+    <h2>${_("Begin met je eerste taak")}</h2>
+    <p>${_("Klik op <b>Taak toevoegen</b> of druk op <kbd>n</kbd>. Maak in de zijbalk categorieën aan om je werk te ordenen, en verdeel ze in secties.")}</p>
   </div>`;
 }
 
@@ -785,8 +847,8 @@ function renderKolom(g) {
       ${g.kleur ? `<span class="groep-stip" style="background:${g.kleur}"></span>` : ""}
       ${sectieKopTitel(g)}<span class="groep-telling">${g.taken.length || ""}</span>
       <span class="groep-acties">
-        ${magNieuw ? `<button class="icoonknop klein" data-actie="snel" data-sleutel="${esc(g.sleutel)}" aria-label="Taak toevoegen">${IC.plus}</button>` : ""}
-        ${g.sectie ? `<button class="icoonknop klein" data-pop="sectie-menu" data-id="${esc(g.sectie.id)}" aria-label="Opties voor sectie">${IC.puntjes}</button>` : ""}
+        ${magNieuw ? `<button class="icoonknop klein" data-actie="snel" data-sleutel="${esc(g.sleutel)}" aria-label="${_("Taak toevoegen")}">${IC.plus}</button>` : ""}
+        ${g.sectie ? `<button class="icoonknop klein" data-pop="sectie-menu" data-id="${esc(g.sectie.id)}" aria-label="${_("Opties voor sectie")}">${IC.puntjes}</button>` : ""}
       </span>
     </div>
     <div class="kolom-kaarten">
@@ -797,26 +859,26 @@ function renderKolom(g) {
 }
 
 /* ---------- Kalender ---------- */
-function maandTitel(maand) { const [j, m] = maand.split("-").map(Number); return `${MAANDEN_VOL[m - 1]} ${j}`; }
+function maandTitel(maand) { const [j, m] = maand.split("-").map(Number); return `${namen().maandenVol[m - 1]} ${j}`; }
 function maandPlus(maand, n) { const [j, m] = maand.split("-").map(Number); const d = new Date(j, m - 1 + n, 1); return `${d.getFullYear()}-${twee(d.getMonth() + 1)}`; }
 
 function renderKalender() {
   const v = isoDag();
   return `<div class="kalender">
     <div class="kal-kop">
-      <button class="knop licht" data-actie="kal-vandaag">Vandaag</button>
-      <button class="icoonknop" data-actie="kal-maand" data-delta="-1" aria-label="Vorige maand">${IC.links}</button>
-      <button class="icoonknop" data-actie="kal-maand" data-delta="1" aria-label="Volgende maand">${IC.pijl}</button>
+      <button class="knop licht" data-actie="kal-vandaag">${_("Vandaag")}</button>
+      <button class="icoonknop" data-actie="kal-maand" data-delta="-1" aria-label="${_("Vorige maand")}">${IC.links}</button>
+      <button class="icoonknop" data-actie="kal-maand" data-delta="1" aria-label="${_("Volgende maand")}">${IC.pijl}</button>
       <h2>${maandTitel(ui.kalMaand)}</h2>
     </div>
     <div class="kal-raster">
-      ${["ma", "di", "wo", "do", "vr", "za", "zo"].map((d) => `<div class="kal-weekdag">${d}</div>`).join("")}
+      ${namen().weekKort.map((d) => `<div class="kal-weekdag">${d}</div>`).join("")}
       ${ui.groepen.map((g) => {
         const d = datumUitIso(g.dag);
         const buiten = g.dag.slice(0, 7) !== ui.kalMaand;
         return `<div class="kal-dag ${buiten ? "buiten" : ""} ${g.dag === v ? "vandaag" : ""} ${d.getDay() % 6 === 0 ? "weekend" : ""}" data-zone="${esc(g.sleutel)}">
-          <div class="kal-dag-kop"><span class="kal-nummer">${d.getDate() === 1 ? `${d.getDate()} ${MAANDEN[d.getMonth()]}` : d.getDate()}</span>
-            <button class="icoonknop klein kal-plus" data-actie="snel" data-sleutel="${esc(g.sleutel)}" aria-label="Taak toevoegen op ${d.getDate()} ${MAANDEN[d.getMonth()]}">${IC.plus}</button></div>
+          <div class="kal-dag-kop"><span class="kal-nummer">${d.getDate() === 1 ? datumKort(d, false) : d.getDate()}</span>
+            <button class="icoonknop klein kal-plus" data-actie="snel" data-sleutel="${esc(g.sleutel)}" aria-label="${_("Taak toevoegen op {datum}", { datum: datumKort(d, false) })}">${IC.plus}</button></div>
           ${g.taken.map((t) => {
             const c = catVan(effCat(t));
             return `<div class="kal-taak ${t.status === "klaar" ? "klaar" : ""} ${ui.open === t.id ? "geselecteerd" : ""}" style="--kleur:${c ? veiligeKleur(c.kleur) : "var(--rand-sterk)"}"
@@ -836,7 +898,7 @@ function renderStart() {
   const v = isoDag();
   const nuDatum = new Date();
   const uur = nuDatum.getHours();
-  const groet = uur < 6 ? "Goedenacht" : uur < 12 ? "Goedemorgen" : uur < 18 ? "Goedemiddag" : "Goedenavond";
+  const groet = _(uur < 6 ? "Goedenacht" : uur < 12 ? "Goedemorgen" : uur < 18 ? "Goedemiddag" : "Goedenavond");
   const maandag = plusDagen(v, -((nuDatum.getDay() + 6) % 7));
   const dezeWeek = taken.filter((t) => t.status === "klaar" && t.afgerond && isoDag(new Date(t.afgerond)) >= maandag).length;
   const laat = open.filter((t) => t.deadline && t.deadline < v);
@@ -858,40 +920,41 @@ function renderStart() {
       ${vinkKnop(t)}<span class="rij-titel">${esc(t.titel)}</span>${extra}${catPill(t)}${deadlineHtml(t)}</div>`;
 
   return `<div class="start">
-    <div class="start-datum">${DAGEN[nuDatum.getDay()].replace(/^./, (c) => c.toUpperCase())} ${nuDatum.getDate()} ${MAANDEN_VOL[nuDatum.getMonth()]}</div>
+    <div class="start-datum">${_("{weekdag} {dag} {maand}", { weekdag: hoofdletter(namen().dagen[nuDatum.getDay()]), dag: nuDatum.getDate(), maand: namen().maandenVol[nuDatum.getMonth()] })}</div>
     <h1 class="start-groet">${groet}${mijnNaam() ? ", " + esc(mijnNaam().split(/\s+/)[0]) : ""}</h1>
     <div class="start-stats">
-      <span>${IC.vink} <b>${dezeWeek}</b> ${dezeWeek === 1 ? "taak" : "taken"} afgerond deze week</span>
-      <span>${IC.rondje} <b>${open.length}</b> openstaand</span>
-      ${bezig.length ? `<span>${IC.claude} <b>${bezig.length}</b> bezig</span>` : ""}
-      ${laat.length ? `<span class="rood-tekst">${IC.kalender} <b>${laat.length}</b> te laat</span>` : ""}
+      <span>${IC.vink} ${_n(dezeWeek, "<b>{n}</b> taak afgerond deze week", "<b>{n}</b> taken afgerond deze week")}</span>
+      <span>${IC.rondje} ${_("<b>{n}</b> openstaand", { n: open.length })}</span>
+      ${bezig.length ? `<span>${IC.claude} ${_("<b>{n}</b> bezig", { n: bezig.length })}</span>` : ""}
+      ${laat.length ? `<span class="rood-tekst">${IC.kalender} ${_("<b>{n}</b> te laat", { n: laat.length })}</span>` : ""}
     </div>
     <div class="start-raster">
       <section class="widget">
-        <div class="widget-kop">${avatar("ik", true)}<h2 class="klikbaar" data-actie="weergave" data-weergave="mijn">Mijn taken</h2></div>
-        <div class="widget-tabs">${tab("binnenkort", "Binnenkort")}${tab("laat", `Te laat${laat.length ? ` (${laat.length})` : ""}`)}${tab("afgerond", "Afgerond")}</div>
+        <div class="widget-kop">${avatar("ik", true)}<h2 class="klikbaar" data-actie="weergave" data-weergave="mijn">${_("Mijn taken")}</h2></div>
+        <div class="widget-tabs">${tab("binnenkort", _("Binnenkort"))}${tab("laat", `${_("Te laat")}${laat.length ? ` (${laat.length})` : ""}`)}${tab("afgerond", _("Afgerond"))}</div>
         <div class="widget-lijst">
           ${ui.startTab !== "afgerond" ? renderSnel(startGroep, "widget") : ""}
-          ${lijst.map((t) => widgetRij(t)).join("") || `<div class="widget-leeg">${ui.startTab === "laat" ? "Niets te laat. Mooi zo!" : ui.startTab === "afgerond" ? "Nog niets afgerond." : "Geen openstaande taken."}</div>`}
-          ${meer ? `<button class="widget-meer" data-actie="weergave" data-weergave="mijn">Alle taken bekijken ${IC.pijl}</button>` : ""}
+          ${lijst.map((t) => widgetRij(t)).join("") || `<div class="widget-leeg">${_(ui.startTab === "laat" ? "Niets te laat. Mooi zo!" : ui.startTab === "afgerond" ? "Nog niets afgerond." : "Geen openstaande taken.")}</div>`}
+          ${meer ? `<button class="widget-meer" data-actie="weergave" data-weergave="mijn">${_("Alle taken bekijken")} ${IC.pijl}</button>` : ""}
         </div>
       </section>
       <section class="widget">
-        <div class="widget-kop"><h2>Categorieën</h2></div>
+        <div class="widget-kop"><h2>${_("Categorieën")}</h2></div>
         <div class="tegels">
-          <button class="tegel tegel-nieuw" data-actie="nieuwe-cat"><span class="cat-icoon groot leeg">${IC.plus}</span><span>Categorie maken</span></button>
+          <button class="tegel tegel-nieuw" data-actie="nieuwe-cat"><span class="cat-icoon groot leeg">${IC.plus}</span><span>${_("Categorie maken")}</span></button>
           ${cats.map((c) => {
             const n = open.filter((t) => effCat(t) === c.id).length;
-            return `<button class="tegel" data-actie="weergave" data-weergave="cat:${esc(c.id)}">${catIcoon(c, true)}<span class="tegel-tekst"><span class="tegel-naam">${esc(c.naam)}</span><span class="zacht">${n} ${n === 1 ? "open taak" : "open taken"}</span></span></button>`;
+            return `<button class="tegel" data-actie="weergave" data-weergave="cat:${esc(c.id)}">${catIcoon(c, true)}<span class="tegel-tekst"><span class="tegel-naam">${esc(c.naam)}</span><span class="zacht">${_n(n, "{n} open taak", "{n} open taken")}</span></span></button>`;
           }).join("")}
         </div>
       </section>
       <section class="widget breed">
-        <div class="widget-kop"><span class="kop-icoon claude klein">${IC.claude}</span><h2 class="klikbaar" data-actie="weergave" data-weergave="claude">Toegewezen aan Claude</h2>
-          <span class="koppeling-label koppeling-${koppeling.status}"><span class="stip"></span>${koppeling.status === "verbonden" ? "gekoppeld" : "niet gekoppeld"}</span></div>
+        <div class="widget-kop"><span class="kop-icoon claude klein">${IC.claude}</span><h2 class="klikbaar" data-actie="weergave" data-weergave="claude">${_("Toegewezen aan Claude")}</h2>
+          <span class="koppeling-label koppeling-${koppeling.status}"><span class="stip"></span>${koppeling.status === "verbonden" ? _("gekoppeld") : _("niet gekoppeld")}</span></div>
         <div class="widget-lijst">
           ${claudeTaken.map((t) => widgetRij(t, statusPill(t))).join("")
-            || `<div class="widget-leeg">Wijs een taak toe aan Claude (kolom <i>Toegewezen</i>) en vraag in Claude Code: <i>“pak mijn DoDay-taken op”</i>.</div>`}
+            || `<div class="widget-leeg">${_("Wijs een taak toe aan Claude (kolom <i>Toegewezen</i>) en vraag in Claude Code: <i>“pak mijn DoDay-taken op”</i>.")}</div>`}
+
         </div>
       </section>
     </div>
@@ -923,18 +986,18 @@ function renderPaneel(alleenDelen = false) {
     <div class="paneel-kop" id="pKop">${paneelKop(t)}</div>
     <div class="paneel-scroll">
       <div id="pBanner">${paneelBanner(t)}</div>
-      <textarea class="paneel-titel" data-auto data-fk="p-titel" data-veld="titel" rows="1" aria-label="Titel">${esc(t.titel)}</textarea>
+      <textarea class="paneel-titel" data-auto data-fk="p-titel" data-veld="titel" rows="1" aria-label="${_("Titel")}">${esc(t.titel)}</textarea>
       <div class="velden" id="pVelden">${paneelVelden(t)}</div>
-      <div class="veld-kop">Beschrijving</div>
-      <textarea class="paneel-notitie" data-auto data-fk="p-notitie" data-veld="notitie" rows="3" placeholder="Waar gaat deze taak over?">${esc(t.notitie)}</textarea>
+      <div class="veld-kop">${_("Beschrijving")}</div>
+      <textarea class="paneel-notitie" data-auto data-fk="p-notitie" data-veld="notitie" rows="3" placeholder="${_("Waar gaat deze taak over?")}">${esc(t.notitie)}</textarea>
       <div id="pSub">${paneelSubtaken(t)}</div>
       <div class="activiteit" id="pAct">${paneelActiviteit(t)}</div>
     </div>
     <div class="reactie-vak">
       ${avatar("ik")}
       <div class="reactie-invoer">
-        <textarea data-auto data-fk="reactie" id="reactieInvoer" rows="1" placeholder="Stel een vraag of plaats een update…" aria-label="Reactie">${esc(ui.reactieTekst)}</textarea>
-        <button class="knop primair klein" data-actie="plaats-reactie">Reageren</button>
+        <textarea data-auto data-fk="reactie" id="reactieInvoer" rows="1" placeholder="${_("Stel een vraag of plaats een update…")}" aria-label="${_("Reactie")}">${esc(ui.reactieTekst)}</textarea>
+        <button class="knop primair klein" data-actie="plaats-reactie">${_("Reageren")}</button>
       </div>
     </div>`;
   ui.basis = { titel: { id: t.id, waarde: t.titel }, notitie: { id: t.id, waarde: t.notitie } };
@@ -942,16 +1005,16 @@ function renderPaneel(alleenDelen = false) {
 
 function paneelKop(t) {
   const klaar = t.status === "klaar";
-  return `<button class="knop knop-klaar ${klaar ? "aan" : ""}" data-actie="vink" data-id="${esc(t.id)}">${IC.vink} ${klaar ? "Voltooid" : "Markeer als voltooid"}</button>
+  return `<button class="knop knop-klaar ${klaar ? "aan" : ""}" data-actie="vink" data-id="${esc(t.id)}">${IC.vink} ${klaar ? _("Voltooid") : _("Markeer als voltooid")}</button>
     <span class="vul"></span>
-    <button class="knop licht klein claude-kopie-knop" data-actie="claude-kopie" data-id="${esc(t.id)}" title="Kopieert titel, details en id; plak in Claude of sleep de taak naar Claude (c)">${IC.claude} Kopieer voor Claude</button>
-    <button class="icoonknop" data-actie="verwijder-taak" data-id="${esc(t.id)}" title="Taak verwijderen" aria-label="Taak verwijderen">${IC.prullenbak}</button>
-    <button class="icoonknop" data-actie="sluit-paneel" title="Sluiten (Esc)" aria-label="Paneel sluiten">${IC.dicht}</button>`;
+    <button class="knop licht klein claude-kopie-knop" data-actie="claude-kopie" data-id="${esc(t.id)}" title="${_("Kopieert titel, details en id; plak in Claude of sleep de taak naar Claude (c)")}">${IC.claude} ${_("Kopieer voor Claude")}</button>
+    <button class="icoonknop" data-actie="verwijder-taak" data-id="${esc(t.id)}" title="${_("Taak verwijderen")}" aria-label="${_("Taak verwijderen")}">${IC.prullenbak}</button>
+    <button class="icoonknop" data-actie="sluit-paneel" title="${_("Sluiten (Esc)")}" aria-label="${_("Paneel sluiten")}">${IC.dicht}</button>`;
 }
 
 function paneelBanner(t) {
-  if (t.status === "klaar") return `<div class="banner banner-klaar">${IC.vink} Deze taak is voltooid${t.afgerond ? ` op ${tijdstip(t.afgerond)}` : ""}.</div>`;
-  if (t.status === "bezig" && t.toegewezen === CLAUDE) return `<div class="banner banner-claude">${IC.claude} Claude is met deze taak bezig.</div>`;
+  if (t.status === "klaar") return `<div class="banner banner-klaar">${IC.vink} ${t.afgerond ? _("Deze taak is voltooid op {tijd}.", { tijd: tijdstip(t.afgerond) }) : _("Deze taak is voltooid.")}</div>`;
+  if (t.status === "bezig" && t.toegewezen === CLAUDE) return `<div class="banner banner-claude">${IC.claude} ${_("Claude is met deze taak bezig.")}</div>`;
   return "";
 }
 
@@ -960,39 +1023,39 @@ function paneelVelden(t) {
   const c = catVan(effCat(t));
   const s = sectieVan(effSectie(t));
   return `
-    <div class="veld-label">Toegewezen aan</div>
-    <div><button class="veld-knop" data-pop="toegewezen" data-id="${id}">${avatar(t.toegewezen)}<span>${t.toegewezen ? esc(wieNaam(t.toegewezen)) : '<span class="zacht">Niemand</span>'}</span></button></div>
-    <div class="veld-label">Deadline</div>
-    <div><button class="veld-knop" data-pop="deadline" data-id="${id}">${t.deadline ? `<span class="veld-icoon ${deadlineKlasse(t)}">${IC.kalender}</span>${deadlineHtml(t)}<span class="zacht">${datumUitIso(t.deadline).toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" })}</span>` : `<span class="veld-icoon">${IC.kalender}</span><span class="zacht">Geen deadline</span>`}</button></div>
-    <div class="veld-label">Categorie</div>
+    <div class="veld-label">${_("Toegewezen aan")}</div>
+    <div><button class="veld-knop" data-pop="toegewezen" data-id="${id}">${avatar(t.toegewezen)}<span>${t.toegewezen ? esc(wieNaam(t.toegewezen)) : `<span class="zacht">${_("Niemand")}</span>`}</span></button></div>
+    <div class="veld-label">${_("Deadline")}</div>
+    <div><button class="veld-knop" data-pop="deadline" data-id="${id}">${t.deadline ? `<span class="veld-icoon ${deadlineKlasse(t)}">${IC.kalender}</span>${deadlineHtml(t)}<span class="zacht">${datumUitIso(t.deadline).toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" })}</span>` : `<span class="veld-icoon">${IC.kalender}</span><span class="zacht">${_("Geen deadline")}</span>`}</button></div>
+    <div class="veld-label">${_("Categorie")}</div>
     <div class="veld-groep">
-      <button class="veld-knop" data-pop="categorie" data-id="${id}">${c ? `${catIcoon(c)}<span>${esc(c.naam)}</span>` : '<span class="zacht">Zonder categorie</span>'}</button>
-      ${c ? `<button class="veld-knop" data-pop="sectie" data-id="${id}"><span class="${s ? "" : "zacht"}">${s ? esc(s.naam) : "Geen sectie"}</span>${IC.omlaag}</button>` : ""}
+      <button class="veld-knop" data-pop="categorie" data-id="${id}">${c ? `${catIcoon(c)}<span>${esc(c.naam)}</span>` : `<span class="zacht">${_("Zonder categorie")}</span>`}</button>
+      ${c ? `<button class="veld-knop" data-pop="sectie" data-id="${id}"><span class="${s ? "" : "zacht"}">${s ? esc(s.naam) : _("Geen sectie")}</span>${IC.omlaag}</button>` : ""}
     </div>
-    <div class="veld-label">Prioriteit</div>
-    <div><button class="veld-knop" data-pop="prio" data-id="${id}">${prioPill(t) || '<span class="zacht">Geen</span>'}</button></div>
-    <div class="veld-label">Status</div>
+    <div class="veld-label">${_("Prioriteit")}</div>
+    <div><button class="veld-knop" data-pop="prio" data-id="${id}">${prioPill(t) || `<span class="zacht">${_("Geen")}</span>`}</button></div>
+    <div class="veld-label">${_("Status")}</div>
     <div><button class="veld-knop" data-pop="status" data-id="${id}">${statusPill(t)}</button></div>`;
 }
 
 function paneelSubtaken(t) {
   const klaar = t.subtaken.filter((s) => s.klaar).length;
-  return `<div class="veld-kop">Subtaken ${t.subtaken.length ? `<span class="zacht">${klaar} van ${t.subtaken.length}</span>` : ""}</div>
+  return `<div class="veld-kop">${_("Subtaken")} ${t.subtaken.length ? `<span class="zacht">${_("{klaar} van {n}", { klaar, n: t.subtaken.length })}</span>` : ""}</div>
     ${t.subtaken.length ? `<div class="voortgang"><span style="width:${Math.round((klaar / t.subtaken.length) * 100)}%"></span></div>` : ""}
     <div class="subtaken">
       ${t.subtaken.map((s) => `<div class="subtaak ${s.klaar ? "klaar" : ""}">
-        <button class="vink klein ${s.klaar ? "aan" : ""}" data-actie="sub-vink" data-sub="${esc(s.id)}" aria-label="${s.klaar ? "Weer openzetten" : "Afvinken"}">${IC.vink}</button>
-        <input data-sub-titel="${esc(s.id)}" data-fk="sub:${esc(s.id)}" value="${esc(s.titel)}" aria-label="Subtaak">
-        <button class="icoonknop klein" data-actie="sub-weg" data-sub="${esc(s.id)}" aria-label="Subtaak verwijderen">${IC.kruis}</button>
+        <button class="vink klein ${s.klaar ? "aan" : ""}" data-actie="sub-vink" data-sub="${esc(s.id)}" aria-label="${s.klaar ? _("Weer openzetten") : _("Afvinken")}">${IC.vink}</button>
+        <input data-sub-titel="${esc(s.id)}" data-fk="sub:${esc(s.id)}" value="${esc(s.titel)}" aria-label="${_("Subtaak")}">
+        <button class="icoonknop klein" data-actie="sub-weg" data-sub="${esc(s.id)}" aria-label="${_("Subtaak verwijderen")}">${IC.kruis}</button>
       </div>`).join("")}
-      <div class="subtaak nieuw">${IC.plus}<input data-fk="sub-nieuw" id="subNieuw" placeholder="Subtaak toevoegen" aria-label="Nieuwe subtaak" autocomplete="off"></div>
+      <div class="subtaak nieuw">${IC.plus}<input data-fk="sub-nieuw" id="subNieuw" placeholder="${_("Subtaak toevoegen")}" aria-label="${_("Nieuwe subtaak")}" autocomplete="off"></div>
     </div>`;
 }
 
 function paneelActiviteit(t) {
   const isIk = (a) => a === "ik" || a === "Ik";
   const items = [
-    { tijd: t.aangemaakt, html: `<div class="act-systeem">${IC.plus} Taak aangemaakt · <span title="${tijdstip(t.aangemaakt)}">${relatief(t.aangemaakt)}</span></div>` },
+    { tijd: t.aangemaakt, html: `<div class="act-systeem">${IC.plus} ${_("Taak aangemaakt")} · <span title="${tijdstip(t.aangemaakt)}">${relatief(t.aangemaakt)}</span></div>` },
     ...t.reacties.map((r) => ({
       tijd: r.tijd,
       html: `<div class="act-reactie ${r.auteur === CLAUDE ? "van-claude" : ""}">${avatar(isIk(r.auteur) ? "ik" : r.auteur)}
@@ -1000,9 +1063,9 @@ function paneelActiviteit(t) {
         <div class="act-tekst">${linkify(esc(r.tekst)).replace(/\n/g, "<br>")}</div></div></div>`,
     })),
   ];
-  if (t.status === "klaar" && t.afgerond) items.push({ tijd: t.afgerond, html: `<div class="act-systeem groen">${IC.vink} Voltooid · <span title="${tijdstip(t.afgerond)}">${relatief(t.afgerond)}</span></div>` });
+  if (t.status === "klaar" && t.afgerond) items.push({ tijd: t.afgerond, html: `<div class="act-systeem groen">${IC.vink} ${_("Voltooid")} · <span title="${tijdstip(t.afgerond)}">${relatief(t.afgerond)}</span></div>` });
   items.sort((a, b) => a.tijd.localeCompare(b.tijd));
-  return `<div class="veld-kop">Activiteit</div>${items.map((i) => i.html).join("")}`;
+  return `<div class="veld-kop">${_("Activiteit")}</div>${items.map((i) => i.html).join("")}`;
 }
 
 /* ---------- Uitklappers (popovers) ---------- */
@@ -1028,30 +1091,38 @@ function renderPop() {
   switch (p.soort) {
     case "toegewezen":
       if (!t) break;
-      html = popOptie("zet-toegewezen", "", `${avatar(null)} Niemand`, !t.toegewezen)
+      html = popOptie("zet-toegewezen", "", `${avatar(null)} ${_("Niemand")}`, !t.toegewezen)
         + popOptie("zet-toegewezen", "ik", `${avatar("ik")} ${esc(wieNaam("ik"))}`, t.toegewezen === "ik")
-        + popOptie("zet-toegewezen", CLAUDE, `${avatar(CLAUDE)} <span>Claude <span class="zacht">pakt hem op via de koppeling</span></span>`, t.toegewezen === CLAUDE);
+        + popOptie("zet-toegewezen", CLAUDE, `${avatar(CLAUDE)} <span>Claude <span class="zacht">${_("pakt hem op via de koppeling")}</span></span>`, t.toegewezen === CLAUDE);
+      {
+        const personen = actievePersonen(doc);
+        const los = t.toegewezen && t.toegewezen !== "ik" && t.toegewezen !== CLAUDE && !zoekPersoon(doc, t.toegewezen);
+        if (personen.length || los) html += `<div class="pop-scheiding"></div>`;
+        html += personen.map((p) => popOptie("zet-toegewezen", p.naam, `${avatar(p.naam)} ${esc(p.naam)}`, t.toegewezen === p.naam)).join("");
+        if (los) html += popOptie("zet-toegewezen", t.toegewezen, `${avatar(t.toegewezen)} ${esc(t.toegewezen)}`, true);
+        html += `<div class="pop-scheiding"></div><div class="pop-invoer">${IC.plus}<input id="popNieuwePersoon" data-fk="pop-persoon" placeholder="${_("Nieuwe persoon, Enter")}" autocomplete="off" aria-label="${_("Nieuwe persoon")}"></div>`;
+      }
       break;
     case "prio":
       if (!t) break;
-      html = popOptie("zet-prio", "", '<span class="zacht">Geen</span>', !t.prioriteit)
-        + ["hoog", "normaal", "laag"].map((w) => popOptie("zet-prio", w, `<span class="pill prio-${w}">${PRIO[w]}</span>`, t.prioriteit === w)).join("");
+      html = popOptie("zet-prio", "", `<span class="zacht">${_("Geen")}</span>`, !t.prioriteit)
+        + ["hoog", "normaal", "laag"].map((w) => popOptie("zet-prio", w, `<span class="pill prio-${w}">${_(PRIO[w])}</span>`, t.prioriteit === w)).join("");
       break;
     case "status":
       if (!t) break;
-      html = ["open", "bezig", "klaar"].map((w) => popOptie("zet-status", w, `<span class="pill status-${w}">${STATUS[w]}</span>`, t.status === w)).join("");
+      html = ["open", "bezig", "klaar"].map((w) => popOptie("zet-status", w, `<span class="pill status-${w}">${_(STATUS[w])}</span>`, t.status === w)).join("");
       break;
     case "categorie":
       if (!t) break;
-      html = popOptie("zet-cat", "", '<span class="cat-icoon leeg"></span> Zonder categorie', !effCat(t))
+      html = popOptie("zet-cat", "", `<span class="cat-icoon leeg"></span> ${_("Zonder categorie")}`, !effCat(t))
         + actieveCategorieen(doc).map((c) => popOptie("zet-cat", c.id, `${catIcoon(c)} ${esc(c.naam)}`, effCat(t) === c.id)).join("")
-        + `<div class="pop-scheiding"></div><button class="pop-optie" data-actie="nieuwe-cat" data-voor="${esc(t.id)}">${IC.plus} Nieuwe categorie…</button>`;
+        + `<div class="pop-scheiding"></div><button class="pop-optie" data-actie="nieuwe-cat" data-voor="${esc(t.id)}">${IC.plus} ${_("Nieuwe categorie…")}</button>`;
       break;
     case "sectie":
       if (!t || !effCat(t)) break;
-      html = popOptie("zet-sectie", "", '<span class="zacht">Geen sectie</span>', !effSectie(t))
+      html = popOptie("zet-sectie", "", `<span class="zacht">${_("Geen sectie")}</span>`, !effSectie(t))
         + actieveSecties(doc, effCat(t)).map((s) => popOptie("zet-sectie", s.id, esc(s.naam), effSectie(t) === s.id)).join("")
-        + `<div class="pop-scheiding"></div><div class="pop-invoer">${IC.plus}<input id="popNieuweSectie" data-fk="pop-sectie" placeholder="Nieuwe sectie, Enter" autocomplete="off"></div>`;
+        + `<div class="pop-scheiding"></div><div class="pop-invoer">${IC.plus}<input id="popNieuweSectie" data-fk="pop-sectie" placeholder="${_("Nieuwe sectie, Enter")}" aria-label="${_("Nieuwe sectie")}" autocomplete="off"></div>`;
       break;
     case "deadline":
       if (!t) break;
@@ -1060,55 +1131,67 @@ function renderPop() {
     case "cat-menu": {
       const c = catVan(p.id);
       if (!c) break;
-      html = `<button class="pop-optie" data-actie="hernoem-cat" data-id="${esc(c.id)}" data-plek="${isCatWeergave() && huidigeCatId() === c.id ? "kop" : "zijbalk"}">Naam wijzigen</button>
-        <div class="pop-label">Kleur</div>
-        <div class="kleurkiezer">${KLEUREN.map((k) => `<button class="kleur ${k === c.kleur ? "aan" : ""}" style="background:${k}" data-actie="cat-kleur" data-id="${esc(c.id)}" data-kleur="${k}" aria-label="Kleur ${k}"></button>`).join("")}</div>
+      html = `<button class="pop-optie" data-actie="hernoem-cat" data-id="${esc(c.id)}" data-plek="${isCatWeergave() && huidigeCatId() === c.id ? "kop" : "zijbalk"}">${_("Naam wijzigen")}</button>
+        <div class="pop-label">${_("Kleur")}</div>
+        <div class="kleurkiezer">${KLEUREN.map((k) => `<button class="kleur ${k === c.kleur ? "aan" : ""}" style="background:${k}" data-actie="cat-kleur" data-id="${esc(c.id)}" data-kleur="${k}" aria-label="${_("Kleur {kleur}", { kleur: k })}"></button>`).join("")}</div>
         <div class="pop-scheiding"></div>
-        <button class="pop-optie gevaar" data-actie="cat-weg" data-id="${esc(c.id)}">Categorie verwijderen…</button>`;
+        <button class="pop-optie gevaar" data-actie="cat-weg" data-id="${esc(c.id)}">${_("Categorie verwijderen…")}</button>`;
+      break;
+    }
+    case "persoon-menu": {
+      const pers = persoonVan(p.id);
+      if (!pers) break;
+      html = `<button class="pop-optie" data-actie="hernoem-persoon" data-id="${esc(pers.id)}" data-plek="${huidigePersoon()?.id === pers.id ? "kop" : "zijbalk"}">${_("Naam wijzigen")}</button>
+        <div class="pop-scheiding"></div>
+        <button class="pop-optie gevaar" data-actie="persoon-weg" data-id="${esc(pers.id)}">${_("Persoon verwijderen…")}</button>`;
       break;
     }
     case "sectie-menu": {
       const s = sectieVan(p.id);
       if (!s) break;
       const bord = ui.layout === "bord";
-      html = `<button class="pop-optie" data-actie="hernoem-sectie" data-id="${esc(s.id)}">Naam wijzigen</button>
-        <button class="pop-optie" data-actie="sectie-schuif" data-id="${esc(s.id)}" data-delta="-1">${bord ? "Naar links" : "Omhoog"}</button>
-        <button class="pop-optie" data-actie="sectie-schuif" data-id="${esc(s.id)}" data-delta="1">${bord ? "Naar rechts" : "Omlaag"}</button>
+      html = `<button class="pop-optie" data-actie="hernoem-sectie" data-id="${esc(s.id)}">${_("Naam wijzigen")}</button>
+        <button class="pop-optie" data-actie="sectie-schuif" data-id="${esc(s.id)}" data-delta="-1">${bord ? _("Naar links") : _("Omhoog")}</button>
+        <button class="pop-optie" data-actie="sectie-schuif" data-id="${esc(s.id)}" data-delta="1">${bord ? _("Naar rechts") : _("Omlaag")}</button>
         <div class="pop-scheiding"></div>
-        <button class="pop-optie gevaar" data-actie="sectie-weg" data-id="${esc(s.id)}">Sectie verwijderen…</button>`;
+        <button class="pop-optie gevaar" data-actie="sectie-weg" data-id="${esc(s.id)}">${_("Sectie verwijderen…")}</button>`;
       break;
     }
     case "nieuw":
-      html = `<button class="pop-optie" data-actie="nieuwe-taak">${IC.rondje} Taak</button>
-        <button class="pop-optie" data-actie="nieuwe-cat">${IC.lijst} Categorie</button>
-        ${isCatWeergave() ? `<button class="pop-optie" data-actie="nieuwe-sectie">${IC.groep} Sectie in deze categorie</button>` : ""}`;
+      html = `<button class="pop-optie" data-actie="nieuwe-taak">${IC.rondje} ${_("Taak")}</button>
+        <button class="pop-optie" data-actie="nieuwe-cat">${IC.lijst} ${_("Categorie")}</button>
+        <button class="pop-optie" data-actie="nieuwe-persoon">${IC.persoon} ${_("Persoon")}</button>
+        ${isCatWeergave() ? `<button class="pop-optie" data-actie="nieuwe-sectie">${IC.groep} ${_("Sectie in deze categorie")}</button>` : ""}`;
       break;
     case "toevoegen":
-      html = `<button class="pop-optie" data-actie="nieuwe-sectie">${IC.groep} Sectie toevoegen</button>`;
+      html = `<button class="pop-optie" data-actie="nieuwe-sectie">${IC.groep} ${_("Sectie toevoegen")}</button>`;
       break;
     case "filter":
-      html = Object.entries(FILTER).map(([w, l]) => popOptie("zet-filter", w, l, ui.filter === w)).join("");
+      html = Object.entries(FILTER).map(([w, l]) => popOptie("zet-filter", w, _(l), ui.filter === w)).join("");
       break;
     case "sorteer":
-      html = Object.entries(SORTEER).map(([w, l]) => popOptie("zet-sorteer", w, l, ui.sorteer === w)).join("");
+      html = Object.entries(SORTEER).map(([w, l]) => popOptie("zet-sorteer", w, _(l), ui.sorteer === w)).join("");
       break;
     case "groep":
-      html = popOptie("zet-groep", "categorie", "Categorie", ui.groep === "categorie") + popOptie("zet-groep", "deadline", "Deadline", ui.groep === "deadline");
+      html = popOptie("zet-groep", "categorie", _("Categorie"), ui.groep === "categorie") + popOptie("zet-groep", "deadline", _("Deadline"), ui.groep === "deadline");
       break;
     case "menu": {
       const modus = localStorage.getItem(LS.kleurmodus) || "auto";
       const b = ls.get(LS.backup, null);
-      html = `<div class="pop-label">Jouw naam</div>
-        <div class="pop-invoer">${avatar("ik")}<input id="instNaam" data-fk="inst-naam" value="${esc(mijnNaam())}" placeholder="Bijv. Ruben" autocomplete="off" aria-label="Jouw naam"></div>
-        <div class="pop-label">Gegevens</div>
-        <button class="pop-optie" data-actie="backup"><span>Back-up downloaden<br><span class="zacht">${b ? "laatste: " + tijdstip(b.datum) : "nog nooit gemaakt"}</span></span></button>
-        <button class="pop-optie" data-actie="backup-terug">Back-up terugzetten…</button>
-        <button class="pop-optie" data-actie="koppeling">Koppeling met Claude…</button>
-        <div class="pop-label">Weergave</div>
-        <div class="segment">${[["auto", "Automatisch"], ["licht", "Licht"], ["donker", "Donker"]].map(([w, l]) => `<button class="${modus === w ? "aan" : ""}" data-actie="kleurmodus" data-waarde="${w}">${l}</button>`).join("")}</div>
+      const segment = (actie, gekozen, keuzes) => `<div class="segment">${keuzes.map(([w, l]) => `<button class="${gekozen === w ? "aan" : ""}" data-actie="${actie}" data-waarde="${w}">${l}</button>`).join("")}</div>`;
+      html = `<div class="pop-label">${_("Jouw naam")}</div>
+        <div class="pop-invoer">${avatar("ik")}<input id="instNaam" data-fk="inst-naam" value="${esc(mijnNaam())}" placeholder="${_("Bijv. Ruben")}" autocomplete="off" aria-label="${_("Jouw naam")}"></div>
+        <div class="pop-label">${_("Gegevens")}</div>
+        <button class="pop-optie" data-actie="backup"><span>${_("Back-up downloaden")}<br><span class="zacht">${b ? _("laatste: {tijd}", { tijd: tijdstip(b.datum) }) : _("nog nooit gemaakt")}</span></span></button>
+        <button class="pop-optie" data-actie="backup-terug">${_("Back-up terugzetten…")}</button>
+        <button class="pop-optie" data-actie="koppeling">${_("Koppeling met Claude…")}</button>
+        <div class="pop-label">${_("Weergave")}</div>
+        ${segment("kleurmodus", modus, [["auto", _("Automatisch")], ["licht", _("Licht")], ["donker", _("Donker")]])}
         ${achtergrondKiezer()}
+        <div class="pop-label">${_("Taal")}</div>
+        ${segment("taal", taalKeuze(), [["auto", _("Automatisch")], ["nl", "Nederlands"], ["en", "English"]])}
         <div class="pop-scheiding"></div>
-        <button class="pop-optie" data-actie="hulp">Uitleg en sneltoetsen</button>
+        <button class="pop-optie" data-actie="hulp">${_("Uitleg en sneltoetsen")}</button>
         <div class="pop-versie">DoDay ${APP_VERSIE}</div>`;
       break;
     }
@@ -1131,23 +1214,24 @@ function renderPop() {
 function datumKiezer(t) {
   const v = isoDag();
   const maand = ui.pop.maand;
-  return `<div class="dk-invoer"><input id="popDatum" data-fk="pop-datum" placeholder="Typ: morgen, vr, 14-1, +3" autocomplete="off" aria-label="Deadline typen"></div>
+  return `<div class="dk-invoer"><input id="popDatum" data-fk="pop-datum" placeholder="${_("Typ: morgen, vr, 14-1, +3")}" autocomplete="off" aria-label="${_("Deadline typen")}"></div>
     <div class="dk-snel">
-      <button data-actie="zet-deadline" data-waarde="${v}">Vandaag</button>
-      <button data-actie="zet-deadline" data-waarde="${plusDagen(v, 1)}">Morgen</button>
-      <button data-actie="zet-deadline" data-waarde="${leesDatum("ma", v)}">Maandag</button>
-      <button data-actie="zet-deadline" data-waarde="${plusDagen(v, 7)}">Over een week</button>
+      <button data-actie="zet-deadline" data-waarde="${v}">${_("Vandaag")}</button>
+      <button data-actie="zet-deadline" data-waarde="${plusDagen(v, 1)}">${_("Morgen")}</button>
+      <button data-actie="zet-deadline" data-waarde="${leesDatum("ma", v)}">${hoofdletter(namen().dagen[1])}</button>
+      <button data-actie="zet-deadline" data-waarde="${plusDagen(v, 7)}">${_("Over een week")}</button>
     </div>
     <div class="dk-kop">
-      <button class="icoonknop klein" data-actie="pop-maand" data-delta="-1" aria-label="Vorige maand">${IC.links}</button>
+      <button class="icoonknop klein" data-actie="pop-maand" data-delta="-1" aria-label="${_("Vorige maand")}">${IC.links}</button>
       <span>${maandTitel(maand)}</span>
-      <button class="icoonknop klein" data-actie="pop-maand" data-delta="1" aria-label="Volgende maand">${IC.pijl}</button>
+      <button class="icoonknop klein" data-actie="pop-maand" data-delta="1" aria-label="${_("Volgende maand")}">${IC.pijl}</button>
     </div>
     <div class="dk-raster">
-      ${["ma", "di", "wo", "do", "vr", "za", "zo"].map((d) => `<span class="dk-wd">${d}</span>`).join("")}
+      ${namen().weekKort.map((d) => `<span class="dk-wd">${d}</span>`).join("")}
       ${kalenderDagen(maand).map((d) => `<button class="dk-dag ${d.slice(0, 7) !== maand ? "buiten" : ""} ${d === v ? "vandaag" : ""} ${d === t.deadline ? "gekozen" : ""}" data-actie="zet-deadline" data-waarde="${d}">${Number(d.slice(8))}</button>`).join("")}
     </div>
-    ${t.deadline ? `<div class="pop-scheiding"></div><button class="pop-optie" data-actie="zet-deadline" data-waarde="">Deadline wissen</button>` : ""}`;
+    ${t.deadline ? `<div class="pop-scheiding"></div><button class="pop-optie" data-actie="zet-deadline" data-waarde="">${_("Deadline wissen")}</button>` : ""}`;
+
 }
 
 /* ================= Toasts en dialogen ================= */
@@ -1196,7 +1280,7 @@ function vinkAf(id) {
     ui.netAfgerond.set(id, t.status);
     wijzigTaak(id, { status: "klaar" });
     document.querySelectorAll(`[data-taak="${CSS.escape(id)}"]`).forEach((el) => el.classList.add("net-klaar"));
-    toast(`“${voor.titel}” voltooid`, { label: "Ongedaan maken", doe: () => herstel(voor) });
+    toast(_("“{titel}” voltooid", { titel: voor.titel }), { label: _("Ongedaan maken"), doe: () => herstel(voor) });
   }
 }
 
@@ -1217,7 +1301,7 @@ function verwijderTaak(id) {
   const voor = structuredClone(t);
   if (ui.open === id) ui.open = null;
   wijzig(() => verwijderItem(doc.taken, id));
-  toast(`“${voor.titel}” verwijderd`, { label: "Ongedaan maken", doe: () => herstel(voor) });
+  toast(_("“{naam}” verwijderd", { naam: voor.titel }), { label: _("Ongedaan maken"), doe: () => herstel(voor) });
 }
 
 async function kopieerVoorClaude(id) {
@@ -1234,9 +1318,9 @@ async function kopieerVoorClaude(id) {
     ta.select();
     const gelukt = document.execCommand("copy");
     ta.remove();
-    if (!gelukt) { toast("Kopiëren is niet gelukt."); return; }
+    if (!gelukt) { toast(_("Kopiëren is niet gelukt.")); return; }
   }
-  toast(`Verwijzing naar “${t.titel}” gekopieerd. Plak hem in Claude.`);
+  toast(_("Verwijzing naar “{titel}” gekopieerd. Plak hem in Claude.", { titel: t.titel }));
 }
 
 /* #taak=<id> in de adresbalk opent die taak (de link staat in de verwijzing voor Claude). */
@@ -1245,7 +1329,7 @@ function openUitHash() {
   if (!m) return;
   history.replaceState(null, "", location.pathname + location.search);
   const t = taakVan(m[1]);
-  if (!t) { toast("Deze taak staat (nog) niet in deze browser."); return; }
+  if (!t) { toast(_("Deze taak staat (nog) niet in deze browser.")); return; }
   const c = effCat(t);
   zetWeergave(c ? "cat:" + c : "mijn");
   openTaak(t.id);
@@ -1298,12 +1382,12 @@ function zetWeergave(w) {
 async function vraagNieuweCategorie() {
   let kleur = KLEUREN[actieveCategorieen(doc).length % KLEUREN.length];
   const keuze = await dialoog({
-    titel: "Nieuwe categorie",
-    tekst: `<label class="dialoog-label" for="dlgNaam">Naam</label>
-      <input class="tekstveld" id="dlgNaam" placeholder="Bijv. Werk, Thuis, Verbouwing" autocomplete="off">
-      <div class="dialoog-label">Kleur</div>
-      <div class="kleurkiezer" id="dlgKleuren">${KLEUREN.map((k) => `<button type="button" class="kleur ${k === kleur ? "aan" : ""}" style="background:${k}" data-kleur="${k}" aria-label="Kleur ${k}"></button>`).join("")}</div>`,
-    knoppen: [{ label: "Annuleren", waarde: null }, { label: "Categorie maken", waarde: "ok", soort: "primair" }],
+    titel: _("Nieuwe categorie"),
+    tekst: `<label class="dialoog-label" for="dlgNaam">${_("Naam")}</label>
+      <input class="tekstveld" id="dlgNaam" placeholder="${_("Bijv. Werk, Thuis, Verbouwing")}" autocomplete="off">
+      <div class="dialoog-label">${_("Kleur")}</div>
+      <div class="kleurkiezer" id="dlgKleuren">${KLEUREN.map((k) => `<button type="button" class="kleur ${k === kleur ? "aan" : ""}" style="background:${k}" data-kleur="${k}" aria-label="${_("Kleur {kleur}", { kleur: k })}"></button>`).join("")}</div>`,
+    knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Categorie maken"), waarde: "ok", soort: "primair" }],
     opMount: (d) => d.querySelector("#dlgKleuren").addEventListener("click", (e) => {
       const b = e.target.closest("[data-kleur]");
       if (!b) return;
@@ -1333,11 +1417,11 @@ async function verwijderCategorie(id) {
   sluitPop();
   const aantal = actieveTaken(doc).filter((t) => effCat(t) === id).length;
   const keuze = await dialoog({
-    titel: `Categorie “${c.naam}” verwijderen?`,
-    tekst: aantal ? `<p>Er ${aantal === 1 ? "staat 1 taak" : `staan ${aantal} taken`} in deze categorie. Wat moet daarmee gebeuren?</p>` : "<p>Deze categorie is leeg.</p>",
+    titel: _("Categorie “{naam}” verwijderen?", { naam: c.naam }),
+    tekst: `<p>${aantal ? _n(aantal, "Er staat 1 taak in deze categorie. Wat moet daarmee gebeuren?", "Er staan {n} taken in deze categorie. Wat moet daarmee gebeuren?") : _("Deze categorie is leeg.")}</p>`,
     knoppen: aantal
-      ? [{ label: "Annuleren", waarde: null }, { label: "Taken ook verwijderen", waarde: "alles", soort: "gevaar" }, { label: "Taken bewaren", waarde: "bewaar", soort: "primair" }]
-      : [{ label: "Annuleren", waarde: null }, { label: "Verwijderen", waarde: "bewaar", soort: "gevaar" }],
+      ? [{ label: _("Annuleren"), waarde: null }, { label: _("Taken ook verwijderen"), waarde: "alles", soort: "gevaar" }, { label: _("Taken bewaren"), waarde: "bewaar", soort: "primair" }]
+      : [{ label: _("Annuleren"), waarde: null }, { label: _("Verwijderen"), waarde: "bewaar", soort: "gevaar" }],
   });
   if (!keuze) return;
   // Taken pas binnen wijzig() opzoeken: tijdens de vraag kan er gesynchroniseerd zijn.
@@ -1350,7 +1434,38 @@ async function verwijderCategorie(id) {
     verwijderItem(doc.categorieen, id);
   });
   if (ui.weergave === "cat:" + id) zetWeergave("mijn");
-  toast(`Categorie “${c.naam}” verwijderd`);
+  toast(_("Categorie “{naam}” verwijderd", { naam: c.naam }));
+}
+
+async function nieuwePersoon() {
+  sluitPop();
+  const keuze = await dialoog({
+    titel: _("Nieuwe persoon"),
+    tekst: `<label class="dialoog-label" for="dlgNaam">${_("Naam")}</label>
+      <input class="tekstveld" id="dlgNaam" placeholder="${_("Bijv. Louise")}" autocomplete="off">
+      <p class="zacht">${_("Taken die bij deze persoon liggen, zie je onder <i>Personen</i> in de zijbalk.")}</p>`,
+    knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Persoon toevoegen"), waarde: "ok", soort: "primair" }],
+  });
+  const naam = $("#dialoog #dlgNaam")?.value.trim();
+  if (keuze !== "ok" || !naam) return;
+  const p = wijzig(() => maakPersoon(doc, naam));
+  zetWeergave("persoon:" + p.id);
+}
+
+async function verwijderPersoonVraag(id) {
+  const p = persoonVan(id);
+  if (!p) return;
+  sluitPop();
+  const aantal = actieveTaken(doc).filter((t) => t.toegewezen === p.naam).length;
+  const keuze = await dialoog({
+    titel: _("“{naam}” verwijderen?", { naam: p.naam }),
+    tekst: `<p>${aantal ? _n(aantal, "Er ligt 1 taak bij {naam}. Die blijft bestaan, maar ligt daarna bij niemand.", "Er liggen {n} taken bij {naam}. Die blijven bestaan, maar liggen daarna bij niemand.", { naam: esc(p.naam) }) : _("Er liggen geen taken bij deze persoon.")}</p>`,
+    knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Verwijderen"), waarde: "ok", soort: "gevaar" }],
+  });
+  if (keuze !== "ok") return;
+  wijzig(() => verwijderPersoon(doc, id));
+  if (ui.weergave === "persoon:" + id) zetWeergave("mijn");
+  toast(_("“{naam}” verwijderd", { naam: p.naam }));
 }
 
 async function verwijderSectie(id) {
@@ -1359,11 +1474,11 @@ async function verwijderSectie(id) {
   sluitPop();
   const aantal = actieveTaken(doc).filter((t) => effSectie(t) === id).length;
   const keuze = await dialoog({
-    titel: `Sectie “${s.naam}” verwijderen?`,
-    tekst: aantal ? `<p>Er ${aantal === 1 ? "staat 1 taak" : `staan ${aantal} taken`} in deze sectie.</p>` : "<p>Deze sectie is leeg.</p>",
+    titel: _("Sectie “{naam}” verwijderen?", { naam: s.naam }),
+    tekst: `<p>${aantal ? _n(aantal, "Er staat 1 taak in deze sectie.", "Er staan {n} taken in deze sectie.") : _("Deze sectie is leeg.")}</p>`,
     knoppen: aantal
-      ? [{ label: "Annuleren", waarde: null }, { label: "Taken ook verwijderen", waarde: "alles", soort: "gevaar" }, { label: "Taken bewaren", waarde: "bewaar", soort: "primair" }]
-      : [{ label: "Annuleren", waarde: null }, { label: "Verwijderen", waarde: "bewaar", soort: "gevaar" }],
+      ? [{ label: _("Annuleren"), waarde: null }, { label: _("Taken ook verwijderen"), waarde: "alles", soort: "gevaar" }, { label: _("Taken bewaren"), waarde: "bewaar", soort: "primair" }]
+      : [{ label: _("Annuleren"), waarde: null }, { label: _("Verwijderen"), waarde: "bewaar", soort: "gevaar" }],
   });
   if (!keuze) return;
   wijzig(() => {
@@ -1393,9 +1508,15 @@ function rondHernoemAf(opslaan) {
   if (!h) return;
   const naam = h.tekst.trim();
   if (opslaan && naam) {
-    const huidig = h.soort === "cat" ? catVan(h.id) : sectieVan(h.id);
+    const huidig = naamVan(h.soort, h.id);
     if (huidig && huidig.naam !== naam) {
-      wijzig(() => { const x = h.soort === "cat" ? catVan(h.id) : sectieVan(h.id); if (x) { x.naam = naam; x.bijgewerkt = nu(); } }, { paneel: false });
+      if (h.soort === "persoon") {
+        const ander = zoekPersoon(doc, naam);
+        if (ander && ander.id !== h.id) { toast(_("Er bestaat al een persoon “{naam}”.", { naam: ander.naam })); render({ paneel: false }); return; }
+        wijzig(() => hernoemPersoon(doc, h.id, naam));
+        return;
+      }
+      wijzig(() => { const x = naamVan(h.soort, h.id); if (x) { x.naam = naam; x.bijgewerkt = nu(); } }, { paneel: false });
       return;
     }
   }
@@ -1403,7 +1524,7 @@ function rondHernoemAf(opslaan) {
 }
 
 function startHernoem(soort, id, plek = "zijbalk") {
-  const huidig = soort === "cat" ? catVan(id) : sectieVan(id);
+  const huidig = naamVan(soort, id);
   if (!huidig) return;
   ui.pop = null;
   ui.hernoem = { soort, id, plek, tekst: huidig.naam };
@@ -1439,28 +1560,26 @@ function plaatsReactie() {
 function toonKoppeling() {
   const st = koppeling.status;
   const statusTekst = {
-    verbonden: `<span class="ok-tekst">Verbonden.</span> Taken worden gesynchroniseerd met <code>${esc(koppeling.map || "~/.doday")}</code>.`,
-    offline: `<span class="let-op-tekst">Niet bereikbaar.</span> De brug draait niet. Hij start vanzelf zodra je Claude Code opent met de DoDay-MCP, of los met <code>npm run brug</code> in de projectmap.`,
-    uit: "De koppeling staat uit. DoDay werkt dan alleen in deze browser.",
-    onbekend: "Bezig met verbinden…",
+    verbonden: _("<span class=\"ok-tekst\">Verbonden.</span> Taken worden gesynchroniseerd met <code>{map}</code>.", { map: esc(koppeling.map || "~/.doday") }),
+    offline: _("<span class=\"let-op-tekst\">Niet bereikbaar.</span> De brug draait niet. Hij start vanzelf zodra je Claude Code opent met de DoDay-MCP, of los met <code>npm run brug</code> in de projectmap."),
+    uit: _("De koppeling staat uit. DoDay werkt dan alleen in deze browser."),
+    onbekend: _("Bezig met verbinden…"),
   }[st];
   dialoog({
-    titel: "Koppeling met Claude",
+    titel: _("Koppeling met Claude"),
     breed: true,
     tekst: `<p>${statusTekst}</p>
-      <p>Je taken staan in deze browser. Via de koppeling kan Claude (Claude Code) taken toevoegen, opzoeken, oppakken, afvinken en reacties plaatsen.
-      Zolang DoDay open staat zie je dat binnen een paar seconden terug. Wat Claude doet terwijl DoDay dicht is, komt binnen zodra je de pagina weer opent.</p>
-      <h3>Eenmalig instellen</h3>
-      <pre><code>claude mcp add doday -s user -- node /pad/naar/doday/mcp/server.js</code></pre>
-      <p class="zacht">Vraag daarna bijvoorbeeld: <i>“zet ‘offerte nakijken’ op mijn DoDay-lijst onder Werk, deadline vrijdag”</i>,
-      <i>“pak de volgende taak uit DoDay op”</i> of <i>“werk mijn Claude-taken in DoDay af”</i>.</p>
+      <p>${_("Je taken staan in deze browser. Via de koppeling kan Claude (Claude Code) taken toevoegen, opzoeken, oppakken, afvinken en reacties plaatsen. Zolang DoDay open staat zie je dat binnen een paar seconden terug. Wat Claude doet terwijl DoDay dicht is, komt binnen zodra je de pagina weer opent.")}</p>
+      <h3>${_("Eenmalig instellen")}</h3>
+      <pre><code>claude mcp add doday -s user -- node ${_("/pad/naar")}/doday/mcp/server.js</code></pre>
+      <p class="zacht">${_("Vraag daarna bijvoorbeeld: <i>“zet ‘offerte nakijken’ op mijn DoDay-lijst onder Werk, deadline vrijdag”</i>, <i>“pak de volgende taak uit DoDay op”</i> of <i>“werk mijn Claude-taken in DoDay af”</i>.")}</p>
       <div class="dialoog-velden">
-        <label for="dlgKoppeling">Koppeling</label>
-        <label class="schakelaar"><input type="checkbox" id="dlgKoppeling" ${koppelingAan() ? "checked" : ""}> aan</label>
-        <label for="dlgPoort">Poort</label>
+        <label for="dlgKoppeling">${_("Koppeling")}</label>
+        <label class="schakelaar"><input type="checkbox" id="dlgKoppeling" ${koppelingAan() ? "checked" : ""}> ${_("aan")}</label>
+        <label for="dlgPoort">${_("Poort")}</label>
         <input class="tekstveld" id="dlgPoort" inputmode="numeric" value="${poort()}">
       </div>`,
-    knoppen: [{ label: "Sluiten", waarde: "ok", soort: "primair" }],
+    knoppen: [{ label: _("Sluiten"), waarde: "ok", soort: "primair" }],
   }).then(() => {
     const d = $("#dialoog");
     const aan = d.querySelector("#dlgKoppeling")?.checked ?? true;
@@ -1474,25 +1593,24 @@ function toonKoppeling() {
 
 function toonHulp() {
   dialoog({
-    titel: "Uitleg",
+    titel: _("Uitleg"),
     breed: true,
-    tekst: `<h3>Werken met DoDay</h3>
-      <ul>
-        <li><b>Categorieën</b> werken als projecten: elk met een lijst, een bord en een kalender. Verdeel ze met <i>Sectie toevoegen</i>.</li>
-        <li><b>Taak toevoegen:</b> via <i>Taak toevoegen</i>, de + bij een sectie, of <kbd>n</kbd>. Na Enter kun je meteen de volgende typen.</li>
-        <li><b>Direct aanpassen:</b> klik in de lijst op een cel (toegewezen, deadline, prioriteit, status) om hem te wijzigen.</li>
-        <li><b>Details:</b> klik op een taak voor beschrijving, subtaken en activiteit. Plaats daar reacties; Claude doet dat ook.</li>
-        <li><b>Slepen:</b> naar een andere plek, sectie of kolom, naar een categorie in de zijbalk, of in de kalender naar een andere dag.</li>
-        <li><b>Toewijzen aan Claude:</b> via de kolom <i>Toegewezen</i>, of sleep de taak op <i>Claude</i> in de zijbalk. Claude pakt die taken eerst op als je vraagt om DoDay-taken af te werken.</li>
-        <li><b>Eén taak aan Claude geven:</b> klik op het Claude-sterretje bij een taak (of druk <kbd>c</kbd>) en plak de verwijzing in Claude. Je kunt een taak ook rechtstreeks naar het Claude-venster slepen.</li>
-      </ul>
-      <h3>Sneltoetsen</h3>
-      <ul><li><kbd>n</kbd> nieuwe taak</li><li><kbd>c</kbd> verwijzing voor Claude kopiëren</li><li><kbd>/</kbd> zoeken</li><li><kbd>Esc</kbd> paneel of menu sluiten</li><li><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> reactie plaatsen</li></ul>
-      <h3>Waar staan mijn gegevens?</h3>
-      <p>Alleen in deze browser (IndexedDB), op dit apparaat. Er gaat niets naar internet. Maak dus regelmatig een back-up:
-      de knop rechtsboven is <span class="let-op-tekst">oranje</span> zodra er wijzigingen zijn die nog niet in een back-up staan en downloadt met één klik een <code>.json</code>.
-      Terugzetten gaat via ⚙ → <i>Back-up terugzetten</i>. Is Claude gekoppeld, dan staat er ook een kopie in <code>~/.doday/doday.json</code>.</p>`,
-    knoppen: [{ label: "Sluiten", waarde: "ok", soort: "primair" }],
+    tekst: `<h3>${_("Werken met DoDay")}</h3>
+      <ul>${[
+        "<b>Categorieën</b> werken als projecten: elk met een lijst, een bord en een kalender. Verdeel ze met <i>Sectie toevoegen</i>.",
+        "<b>Taak toevoegen:</b> via <i>Taak toevoegen</i>, de + bij een sectie, of <kbd>n</kbd>. Na Enter kun je meteen de volgende typen.",
+        "<b>Direct aanpassen:</b> klik in de lijst op een cel (toegewezen, deadline, prioriteit, status) om hem te wijzigen.",
+        "<b>Details:</b> klik op een taak voor beschrijving, subtaken en activiteit. Plaats daar reacties; Claude doet dat ook.",
+        "<b>Slepen:</b> naar een andere plek, sectie of kolom, naar een categorie of persoon in de zijbalk, of in de kalender naar een andere dag.",
+        "<b>Personen:</b> leg een taak bij iemand via de kolom <i>Toegewezen</i>, of sleep hem op een naam onder <i>Personen</i> in de zijbalk.",
+        "<b>Toewijzen aan Claude:</b> via de kolom <i>Toegewezen</i>, of sleep de taak op <i>Claude</i> in de zijbalk. Claude pakt die taken eerst op als je vraagt om DoDay-taken af te werken.",
+        "<b>Eén taak aan Claude geven:</b> klik op het Claude-sterretje bij een taak (of druk <kbd>c</kbd>) en plak de verwijzing in Claude. Je kunt een taak ook rechtstreeks naar het Claude-venster slepen.",
+      ].map((x) => `<li>${_(x)}</li>`).join("")}</ul>
+      <h3>${_("Sneltoetsen")}</h3>
+      <ul><li><kbd>n</kbd> ${_("nieuwe taak")}</li><li><kbd>c</kbd> ${_("verwijzing voor Claude kopiëren")}</li><li><kbd>/</kbd> ${_("zoeken")}</li><li><kbd>Esc</kbd> ${_("paneel of menu sluiten")}</li><li><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> ${_("reactie plaatsen")}</li></ul>
+      <h3>${_("Waar staan mijn gegevens?")}</h3>
+      <p>${_("Alleen in deze browser (IndexedDB), op dit apparaat. Er gaat niets naar internet. Maak dus regelmatig een back-up: de knop rechtsboven is <span class=\"let-op-tekst\">oranje</span> zodra er wijzigingen zijn die nog niet in een back-up staan en downloadt met één klik een <code>.json</code>. Terugzetten gaat via je avatar rechtsboven → <i>Back-up terugzetten</i>. Is Claude gekoppeld, dan staat er ook een kopie in <code>~/.doday/doday.json</code>.")}</p>`,
+    knoppen: [{ label: _("Sluiten"), waarde: "ok", soort: "primair" }],
   });
 }
 
@@ -1524,7 +1642,7 @@ async function pasAchtergrondToe() {
 
 /* Eigen foto: verkleind tot max. 2400 px en als JPEG in IndexedDB bewaard (gaat niet mee in back-ups). */
 async function kiesEigenFoto(bestand) {
-  if (!bestand.type.startsWith("image/")) { toast("Kies een afbeelding (jpg, png, webp…)."); return; }
+  if (!bestand.type.startsWith("image/")) { toast(_("Kies een afbeelding (jpg, png, webp…).")); return; }
   let blob = bestand;
   try {
     const bmp = await createImageBitmap(bestand);
@@ -1536,7 +1654,7 @@ async function kiesEigenFoto(bestand) {
     blob = (await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85))) || bestand;
   } catch {}
   try { await idbPut("achtergrond-eigen", blob); }
-  catch (e) { toast(`Foto opslaan mislukt: ${e.message}`); return; }
+  catch (e) { toast(_("Foto opslaan mislukt: {fout}", { fout: e.message })); return; }
   if (eigenFotoUrl) URL.revokeObjectURL(eigenFotoUrl);
   eigenFotoUrl = null;
   ls.set(LS.achtergrond, "eigen");
@@ -1547,13 +1665,13 @@ async function kiesEigenFoto(bestand) {
 function achtergrondKiezer() {
   const k = achtergrondKeuze();
   const gekozen = ACHTERGRONDEN.find((a) => a.id === k);
-  return `<div class="pop-label">Achtergrond</div>
+  return `<div class="pop-label">${_("Achtergrond")}</div>
     <div class="foto-kiezer">
-      <button class="foto-optie geen ${k === "geen" ? "aan" : ""}" data-actie="achtergrond" data-waarde="geen" title="Geen foto">Geen</button>
-      ${ACHTERGRONDEN.map((a) => `<button class="foto-optie ${k === a.id ? "aan" : ""}" data-actie="achtergrond" data-waarde="${a.id}" title="${esc(a.naam)}" aria-label="${esc(a.naam)}" style="background-image:url('achtergronden/${a.id}-klein.jpg')"></button>`).join("")}
-      <button class="foto-optie eigen ${k === "eigen" ? "aan" : ""}" data-actie="eigen-foto" title="Eigen foto kiezen" ${k === "eigen" && eigenFotoUrl ? `style="background-image:url('${eigenFotoUrl}')"` : ""}>${k === "eigen" && eigenFotoUrl ? "" : `${IC.plus}<span>Eigen</span>`}</button>
+      <button class="foto-optie geen ${k === "geen" ? "aan" : ""}" data-actie="achtergrond" data-waarde="geen" title="${_("Geen foto")}">${_("Geen")}</button>
+      ${ACHTERGRONDEN.map((a) => `<button class="foto-optie ${k === a.id ? "aan" : ""}" data-actie="achtergrond" data-waarde="${a.id}" title="${esc(_(a.naam))}" aria-label="${esc(_(a.naam))}" style="background-image:url('achtergronden/${a.id}-klein.jpg')"></button>`).join("")}
+      <button class="foto-optie eigen ${k === "eigen" ? "aan" : ""}" data-actie="eigen-foto" title="${_("Eigen foto kiezen")}" ${k === "eigen" && eigenFotoUrl ? `style="background-image:url('${eigenFotoUrl}')"` : ""}>${k === "eigen" && eigenFotoUrl ? "" : `${IC.plus}<span>${_("Eigen")}</span>`}</button>
     </div>
-    ${gekozen ? `<div class="foto-credit">Foto: <a href="${gekozen.url}" target="_blank" rel="noopener noreferrer">${esc(gekozen.maker)}</a> op Unsplash</div>` : k === "eigen" ? `<div class="foto-credit">Eigen foto · <button class="link" data-actie="eigen-foto">andere kiezen</button></div>` : ""}`;
+    ${gekozen ? `<div class="foto-credit">${_("Foto: {maker} op Unsplash", { maker: `<a href="${gekozen.url}" target="_blank" rel="noopener noreferrer">${esc(gekozen.maker)}</a>` })}</div>` : k === "eigen" ? `<div class="foto-credit">${_("Eigen foto")} · <button class="link" data-actie="eigen-foto">${_("andere kiezen")}</button></div>` : ""}`;
 }
 
 /* Volgorde tussen buren berekenen (drijvende komma; nooit hernummeren nodig). */
@@ -1583,8 +1701,8 @@ function bewaarTekstVeld(id, veld, waarde, direct = false) {
       ui.basis[veld] = { id, waarde: nieuw };
       const invoer = $(`#paneel [data-veld="${veld}"]`);
       if (invoer && ui.open === id) { invoer.value = nieuw; pasHoogteAan(invoer); }
-      toast(`De ${veld === "titel" ? "titel" : "beschrijving"} is intussen elders gewijzigd; jouw versie is niet opgeslagen.`,
-        { label: "Toch mijn versie", doe: () => wijzigTaak(id, { [veld]: schoon }) });
+      toast(veld === "titel" ? _("De titel is intussen elders gewijzigd; jouw versie is niet opgeslagen.") : _("De beschrijving is intussen elders gewijzigd; jouw versie is niet opgeslagen."),
+        { label: _("Toch mijn versie"), doe: () => wijzigTaak(id, { [veld]: schoon }) });
       return;
     }
     ui.basis[veld] = { id, waarde: schoon };
@@ -1728,6 +1846,9 @@ function doeActie(el, e) {
     case "snel": e.stopPropagation(); openSnel(el.dataset.sleutel); break;
     case "nieuwe-taak": sluitPop(); nieuweTaakKnop(); break;
     case "nieuwe-cat": nieuweCategorie(el.dataset.voor); break;
+    case "nieuwe-persoon": nieuwePersoon(); break;
+    case "hernoem-persoon": startHernoem("persoon", el.dataset.id, el.dataset.plek || "zijbalk"); break;
+    case "persoon-weg": verwijderPersoonVraag(el.dataset.id); break;
     case "nieuwe-sectie": ui.pop = null; ui.nieuweSectie = { tekst: "" }; render({ paneel: false }); $("#nieuweSectie")?.focus(); break;
     case "inklap": {
       const s = el.dataset.sleutel;
@@ -1750,6 +1871,8 @@ function doeActie(el, e) {
     case "koppeling": sluitPop(); toonKoppeling(); break;
     case "hulp": sluitPop(); toonHulp(); break;
     case "kleurmodus": pasKleurModusToe(waarde); renderPop(); break;
+    case "taal": zetTaal(waarde); renderSkelet(); render(); break;
+
     case "achtergrond": ls.set(LS.achtergrond, waarde); pasAchtergrondToe().then(renderPop); break;
     case "eigen-foto": $("#fotoKiezer").click(); break;
     case "hernoem-cat": startHernoem("cat", el.dataset.id, el.dataset.plek || "zijbalk"); break;
@@ -1830,6 +1953,15 @@ function opToets(e) {
     wijzig(() => { const s = maakSectie(doc, effCat(t), naam); werkTaakBij(taakVan(t.id), { sectieId: s.id }); });
     return;
   }
+  if (el.id === "popNieuwePersoon" && enter) {
+    e.preventDefault();
+    const naam = el.value.trim();
+    const t = taakVan(ui.pop?.id);
+    if (!naam || !t) return;
+    ui.pop = null;
+    wijzig(() => { const p = maakPersoon(doc, naam); werkTaakBij(taakVan(t.id), { toegewezen: p.naam }); });
+    return;
+  }
   if (el.id === "instNaam" && enter) { e.preventDefault(); sluitPop(); render({ paneel: false }); return; }
   if (el.id === "reactieInvoer" && enter && (e.metaKey || e.ctrlKey)) { e.preventDefault(); plaatsReactie(); return; }
   if (el.dataset?.veld === "titel" && enter) { e.preventDefault(); el.blur(); return; }
@@ -1894,7 +2026,7 @@ function koppelSlepen() {
     }
     const claudeDoel = e.target.closest("[data-claude-drop]");
     if (claudeDoel) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; claudeDoel.classList.add("drop-op"); return; }
-    const catDoel = e.target.closest("[data-cat-drop]");
+    const catDoel = e.target.closest("[data-cat-drop], [data-persoon-drop]");
     if (catDoel) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; catDoel.classList.add("drop-op"); return; }
     const zone = e.target.closest("[data-zone]");
     if (!zone) return;
@@ -1933,7 +2065,17 @@ function koppelSlepen() {
       const t = taakVan(s.id);
       if (t && t.toegewezen !== CLAUDE) {
         wijzigTaak(s.id, { toegewezen: CLAUDE });
-        toast(`“${t.titel}” toegewezen aan Claude`, { label: "Verwijzing kopiëren", doe: () => kopieerVoorClaude(s.id) });
+        toast(_("“{titel}” toegewezen aan Claude", { titel: t.titel }), { label: _("Verwijzing kopiëren"), doe: () => kopieerVoorClaude(s.id) });
+      }
+      return;
+    }
+    const persoonDoel = e.target.closest("[data-persoon-drop]");
+    if (persoonDoel) {
+      const p = persoonVan(persoonDoel.dataset.persoonDrop);
+      const t = taakVan(s.id);
+      if (p && t && t.toegewezen !== p.naam) {
+        wijzigTaak(s.id, { toegewezen: p.naam });
+        toast(_("“{titel}” ligt nu bij {naam}", { titel: t.titel, naam: p.naam }));
       }
       return;
     }
@@ -1944,7 +2086,7 @@ function koppelSlepen() {
       if (t && effCat(t) !== catId) {
         const inDoel = actieveTaken(doc).filter((x) => effCat(x) === catId);
         wijzigTaak(s.id, { categorieId: catId, volgorde: inDoel.length ? Math.max(...inDoel.map((x) => x.volgorde)) + 1 : 0 });
-        toast(`Verplaatst naar ${catId ? catVan(catId).naam : "Zonder categorie"}`);
+        toast(_("Verplaatst naar {naam}", { naam: catId ? catVan(catId).naam : _("Zonder categorie") }));
       }
       return;
     }
@@ -1996,21 +2138,22 @@ async function start() {
     <header class="topbar" id="topbar"></header>
     <div class="werkvlak">
       <div class="zijbalk-scherm" data-actie="zijbalk-dicht"></div>
-      <nav class="zijbalk" id="zijbalk" aria-label="Weergaven en categorieën"></nav>
+      <nav class="zijbalk" id="zijbalk"></nav>
       <main class="hoofd"><div class="hoofd-kop" id="hoofdKop"></div><div class="hoofd-inhoud" id="hoofdInhoud"></div></main>
-      <aside class="paneel" id="paneel" aria-label="Taakdetails"></aside>
+      <aside class="paneel" id="paneel"></aside>
     </div>
     <div id="laag"></div>
     <div class="toasts" id="toasts" aria-live="polite"></div>
     <dialog id="dialoog"></dialog>
     <input type="file" id="bestandKiezer" accept=".json,application/json" hidden>
     <input type="file" id="fotoKiezer" accept="image/*" hidden>`;
-  renderTopbar();
+  renderSkelet();
   try {
     const opgeslagen = await idbGet("document");
     if (opgeslagen) doc = normaliseer(opgeslagen);
   } catch (e) {
-    toast(`Kon de opgeslagen taken niet lezen: ${e.message}`);
+    toast(_("Kon de opgeslagen taken niet lezen: {fout}", { fout: e.message }));
+
   }
   navigator.storage?.persist?.();
   pasAchtergrondToe();

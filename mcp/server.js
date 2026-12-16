@@ -15,7 +15,7 @@ import readline from "node:readline";
 import { lees, wijzig, BESTAND } from "./opslag.js";
 import {
   actieveCategorieen, actieveTaken, actieveSecties, zoekCategorie, zoekSectie, maakCategorie, maakSectie, maakTaak,
-  maakReactie, werkTaakBij, verwijderItem, leesDatum, werkvolgorde, isoDag, nieuwId, nu, PRIORITEITEN, KLEUREN,
+  maakReactie, werkTaakBij, verwijderItem, leesDatum, actievePersonen, zoekPersoon, maakPersoon, hernoemPersoon, verwijderPersoon, werkvolgorde, isoDag, nieuwId, nu, PRIORITEITEN, KLEUREN,
 } from "../model.js";
 
 const SERVER_VERSIE = "1.0.0";
@@ -126,6 +126,17 @@ function bepaalToegewezen(waarde) {
   return w;
 }
 
+/* Toewijzen aan een persoon: bestaande persoon (naam of id) of een nieuwe, die dan wordt aangemaakt. */
+function wijsToe(doc, waarde, meldingen) {
+  const w = bepaalToegewezen(waarde);
+  if (!w || w === "ik" || w === OPPAKKER) return w;
+  const bestaand = zoekPersoon(doc, w);
+  if (bestaand) return bestaand.naam;
+  const p = maakPersoon(doc, w);
+  meldingen?.push(`Nieuwe persoon "${p.naam}" aangemaakt.`);
+  return p.naam;
+}
+
 function bepaalDeadline(waarde) {
   if (waarde === undefined) return undefined;
   if (waarde === null) return null;
@@ -152,7 +163,7 @@ const TOOLS = [
       type: "object",
       properties: {
         categorie: { type: "string", description: "Alleen taken uit deze categorie (naam of id). 'geen' = zonder categorie." },
-        toegewezen: { type: "string", description: `Alleen taken die zijn toegewezen aan 'Claude', 'ik' (de gebruiker) of 'niemand'.` },
+        toegewezen: { type: "string", description: `Alleen taken die zijn toegewezen aan 'Claude', 'ik' (de gebruiker), de naam van een persoon, of 'niemand'.` },
         status: { type: "string", enum: ["openstaand", "open", "bezig", "klaar", "alle"], description: "Standaard 'openstaand' (open + bezig)." },
         zoek: { type: "string", description: "Zoekt in titel en notitie." },
         deadline_tot: { type: "string", description: "Alleen taken met een deadline op of vóór deze datum (bijv. 'vandaag', '+7', '2027-01-31'). Leeg of 'geen' = geen filter." },
@@ -179,7 +190,7 @@ const TOOLS = [
         categorie: { type: "string", description: "Naam of id van de categorie." },
         sectie: { type: "string", description: "Sectie binnen de categorie (wordt aangemaakt als hij niet bestaat)." },
         notitie: { type: "string", description: "Beschrijving of context bij de taak." },
-        toegewezen: { type: "string", description: "'Claude', 'ik' (de gebruiker) of leeg." },
+        toegewezen: { type: "string", description: "'Claude', 'ik' (de gebruiker), de naam van een persoon (wordt aangemaakt als die nog niet bestaat) of leeg." },
         deadline: { type: "string" },
         prioriteit: { type: "string", enum: ["laag", "normaal", "hoog"] },
         subtaken: { type: "array", items: { type: "string" }, description: "Titels van subtaken (checklist). Eén tekst mag ook." },
@@ -199,7 +210,7 @@ const TOOLS = [
         titel: { type: "string" },
         categorie: { type: "string", description: "Naam of id; 'geen' = zonder categorie. Bestaat hij niet, dan wordt hij aangemaakt." },
         sectie: { type: "string", description: "Sectie binnen de (nieuwe) categorie; 'geen' = zonder sectie." },
-        toegewezen: { type: "string", description: "'Claude', 'ik' of 'niemand'." },
+        toegewezen: { type: "string", description: "'Claude', 'ik', de naam van een persoon (wordt aangemaakt als die nog niet bestaat) of 'niemand'." },
         notitie: { type: "string", description: "Vervangt de hele beschrijving." },
         notitie_toevoegen: { type: "string", description: "Wordt onder de bestaande notitie gezet." },
         deadline: { type: "string", description: "Nieuwe deadline, of 'geen' om hem te wissen." },
@@ -286,6 +297,32 @@ const TOOLS = [
     },
     annotations: { destructiveHint: true },
   },
+  {
+    name: "personen_lijst",
+    description: "Toont de personen bij wie taken kunnen liggen, met het aantal openstaande taken per persoon. Taken van één persoon zie je met taken_lijst toegewezen='<naam>'.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "persoon_toevoegen",
+    description: "Maakt een persoon aan bij wie taken kunnen liggen. Toewijzen aan een nieuwe naam maakt de persoon ook automatisch aan.",
+    inputSchema: { type: "object", properties: { naam: { type: "string" } }, required: ["naam"] },
+  },
+  {
+    name: "persoon_bijwerken",
+    description: "Geeft een persoon een andere naam; taken die bij die persoon liggen gaan mee.",
+    inputSchema: {
+      type: "object",
+      properties: { persoon: { type: "string", description: "Naam of id." }, naam: { type: "string", description: "Nieuwe naam." } },
+      required: ["persoon", "naam"],
+    },
+  },
+  {
+    name: "persoon_verwijderen",
+    description: "Verwijdert een persoon. Taken die bij die persoon lagen, blijven bestaan maar liggen daarna bij niemand.",
+    inputSchema: { type: "object", properties: { persoon: { type: "string", description: "Naam of id." } }, required: ["persoon"] },
+    annotations: { destructiveHint: true },
+  },
 ];
 
 /* Lijst-argumenten: een enkele tekst mag ook (wordt een lijst van één). */
@@ -310,8 +347,9 @@ const HANDLERS = {
       taken = taken.filter((t) => t.categorieId === cat.id);
     }
     if (a.toegewezen !== undefined) {
-      const w = bepaalToegewezen(a.toegewezen);
-      taken = taken.filter((t) => t.toegewezen === w);
+      let w = bepaalToegewezen(a.toegewezen);
+      if (w && w !== "ik" && w !== OPPAKKER) w = zoekPersoon(doc, w)?.naam ?? w;
+      taken = taken.filter((t) => (t.toegewezen || "").toLowerCase() === (w || "").toLowerCase());
     }
     if (a.zoek) {
       const z = a.zoek.toLowerCase();
@@ -338,18 +376,21 @@ const HANDLERS = {
     return wijzig((doc) => {
       const cat = bepaalCategorie(doc, a.categorie);
       const sectie = bepaalSectie(doc, cat?.id ?? null, a.sectie);
+      const persoonMeldingen = [];
+      const toegewezen = wijsToe(doc, a.toegewezen, persoonMeldingen);
       const taak = maakTaak(doc, {
         titel: a.titel,
         notitie: a.notitie,
         categorieId: cat?.id ?? null,
         sectieId: sectie?.id ?? null,
-        toegewezen: bepaalToegewezen(a.toegewezen),
+        toegewezen,
         deadline: bepaalDeadline(a.deadline),
         prioriteit: bepaalPrioriteit(a.prioriteit),
         subtaken: alsLijst(a.subtaken),
       });
       return (cat?.nieuw ? `Nieuwe categorie "${cat.nieuw}" aangemaakt.\n` : "")
         + (sectie?.nieuw ? `Nieuwe sectie "${sectie.nieuw}" aangemaakt.\n` : "")
+        + persoonMeldingen.map((m) => m + "\n").join("")
         + `Taak toegevoegd:\n${taakRegel(doc, taak)}`;
     });
   },
@@ -370,7 +411,7 @@ const HANDLERS = {
         velden.sectieId = sectie.id;
         if (sectie.nieuw) meldingen.push(`Nieuwe sectie "${sectie.nieuw}" aangemaakt.`);
       }
-      const toegewezen = bepaalToegewezen(a.toegewezen);
+      const toegewezen = wijsToe(doc, a.toegewezen, meldingen);
       if (toegewezen !== undefined) velden.toegewezen = toegewezen;
       if (a.notitie !== undefined) velden.notitie = a.notitie;
       if (a.notitie_toevoegen) velden.notitie = [velden.notitie ?? taak.notitie, a.notitie_toevoegen].filter(Boolean).join("\n\n");
@@ -495,6 +536,48 @@ const HANDLERS = {
     });
   },
 };
+
+const PERSONEN_HANDLERS = {
+  personen_lijst() {
+    const doc = lees();
+    const open = actieveTaken(doc).filter((t) => t.status !== "klaar");
+    const regels = actievePersonen(doc).map((p) => {
+      const n = open.filter((t) => t.toegewezen === p.naam).length;
+      return `[${p.id}] ${p.naam}: ${n} openstaand`;
+    });
+    return regels.length ? regels.join("\n") : "Nog geen personen.";
+  },
+  persoon_toevoegen(a) {
+    if (!a.naam || !String(a.naam).trim()) throw new Error("Geef een naam op.");
+    return wijzig((doc) => {
+      const bestaand = zoekPersoon(doc, a.naam);
+      if (bestaand) return `Persoon "${bestaand.naam}" bestaat al [${bestaand.id}].`;
+      const p = maakPersoon(doc, a.naam);
+      return `Persoon aangemaakt: [${p.id}] ${p.naam}`;
+    });
+  },
+  persoon_bijwerken(a) {
+    if (!a.naam || !String(a.naam).trim()) throw new Error("Geef een nieuwe naam op.");
+    return wijzig((doc) => {
+      const p = zoekPersoon(doc, a.persoon);
+      if (!p) throw new Error(`Persoon "${a.persoon}" bestaat niet.`);
+      const ander = zoekPersoon(doc, a.naam);
+      if (ander && ander.id !== p.id) throw new Error(`Er bestaat al een persoon "${ander.naam}".`);
+      hernoemPersoon(doc, p.id, a.naam);
+      return `Persoon bijgewerkt: [${p.id}] ${p.naam}`;
+    });
+  },
+  persoon_verwijderen(a) {
+    return wijzig((doc) => {
+      const p = zoekPersoon(doc, a.persoon);
+      if (!p) throw new Error(`Persoon "${a.persoon}" bestaat niet.`);
+      const n = actieveTaken(doc).filter((t) => t.toegewezen === p.naam).length;
+      verwijderPersoon(doc, p.id);
+      return `Persoon "${p.naam}" verwijderd; ${n} ta${n === 1 ? "ak ligt" : "ken liggen"} nu bij niemand.`;
+    });
+  },
+};
+Object.assign(HANDLERS, PERSONEN_HANDLERS);
 
 const INSTRUCTIES =
   "DoDay is de persoonlijke takenlijst van de gebruiker (een webapp; dit is de koppeling ermee). " +

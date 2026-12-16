@@ -6,10 +6,12 @@ Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen brow
 
 - **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**.
 - **Spreadsheet-lijst** waarin je toegewezen persoon, deadline, prioriteit en status direct in de cel aanpast.
+- **Personen** bij wie een taak kan liggen: elk met een eigen weergave in de zijbalk. Toewijzen kan via de kolom *Toegewezen* of door een taak op een persoon te slepen.
 - **Detailpaneel** met beschrijving, subtaken, activiteit en reacties (van jou en van Claude).
 - **Startpagina** met je taken (binnenkort, te laat, afgerond), categorieën en wat Claude doet.
 - **Slepen**: binnen een sectie of naar een andere sectie, kolom of dag, en naar een categorie in de zijbalk.
 - **Achtergrondfoto's** (of een eigen foto), plus lichte en donkere modus.
+- **Nederlands of Engels**: kies de taal in het avatarmenu (standaard volgt DoDay de taal van je browser).
 - **Sneltoetsen**: `n` nieuwe taak, `/` zoeken, `c` verwijzing voor Claude kopiëren, `Esc` sluiten.
 
 ## Waar staan mijn gegevens?
@@ -74,7 +76,7 @@ npm test       # node --test test/*.test.js
 ```
 
 - `model.js` bevat het datamodel en het samenvoegen. Browser en Node gebruiken hetzelfde bestand.
-- `app.js` is de interface, `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
+- `app.js` is de interface, `i18n.js` de vertaling (Nederlandse tekst als sleutel, Engelse woordenlijst), `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
 - `mcp/server.js` is de MCP-server (stdio, zonder dependencies), `mcp/brug.js` de lokale brug en `mcp/opslag.js` regelt het bestand met vergrendeling.
 
 **Versies**: `APP_VERSIE` in `app.js` volgt `bestaansjaar.maand.releasenr`. Verhoog bij elke release ook `CACHE_VERSIE` in `sw.js`, zodat geïnstalleerde apps de nieuwe bestanden ophalen.

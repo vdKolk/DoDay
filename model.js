@@ -2,11 +2,13 @@
    Geen afhankelijkheden, geen DOM: alleen pure functies.
 
    Document:
-     { formaat: "doday", schemaVersie: 1, categorieen: [Categorie], secties: [Sectie], taken: [Taak] }
+     { formaat: "doday", schemaVersie: 1, categorieen: [Categorie], secties: [Sectie], personen: [Persoon], taken: [Taak] }
    Categorie (werkt als een project):
      { id, naam, kleur, volgorde, aangemaakt, bijgewerkt }
    Sectie (groep binnen een categorie; kolom op het bord):
      { id, categorieId, naam, volgorde, aangemaakt, bijgewerkt }
+   Persoon (bij wie een taak kan liggen; de taak bewaart de naam in `toegewezen`):
+     { id, naam, aangemaakt, bijgewerkt }
    Taak:
      { id, titel, notitie, categorieId|null, sectieId|null, status: "open"|"bezig"|"klaar",
        prioriteit: null|"laag"|"normaal"|"hoog", deadline: "jjjj-mm-dd"|null,
@@ -33,7 +35,7 @@ export const ID_PATROON = /^[a-zA-Z0-9_-]{1,40}$/;
 export const geldigId = (v) => typeof v === "string" && ID_PATROON.test(v);
 
 export function leegDocument() {
-  return { formaat: FORMAAT, schemaVersie: SCHEMA_VERSIE, categorieen: [], secties: [], taken: [] };
+  return { formaat: FORMAAT, schemaVersie: SCHEMA_VERSIE, categorieen: [], secties: [], personen: [], taken: [] };
 }
 
 /* Tijdstempel die binnen dit proces altijd oploopt, ook bij twee wijzigingen in dezelfde ms. */
@@ -83,6 +85,18 @@ function normaliseerSectie(x) {
     volgorde: Number.isFinite(x.volgorde) ? x.volgorde : 0,
     aangemaakt: isIso(x.aangemaakt) ? x.aangemaakt : new Date(0).toISOString(),
     bijgewerkt: isIso(x.bijgewerkt) ? x.bijgewerkt : new Date(0).toISOString(),
+  };
+}
+
+function normaliseerPersoon(p) {
+  if (!p || !geldigId(p.id)) return null;
+  if (p.verwijderd) return graf(p);
+  if (!isTekst(p.naam) || !p.naam.trim()) return null;
+  return {
+    id: p.id,
+    naam: p.naam.trim().slice(0, 60),
+    aangemaakt: isIso(p.aangemaakt) ? p.aangemaakt : new Date(0).toISOString(),
+    bijgewerkt: isIso(p.bijgewerkt) ? p.bijgewerkt : new Date(0).toISOString(),
   };
 }
 
@@ -149,6 +163,7 @@ export function normaliseer(invoer) {
     schemaVersie: SCHEMA_VERSIE,
     categorieen: uniek(lijst(invoer.categorieen).map(normaliseerCategorie)),
     secties: uniek(lijst(invoer.secties).map(normaliseerSectie)),
+    personen: uniek(lijst(invoer.personen).map(normaliseerPersoon)),
     taken: uniek(lijst(invoer.taken).map(normaliseerTaak)),
   });
 }
@@ -205,6 +220,7 @@ function ruimOp(doc, nuMs = Date.now()) {
   const houd = (x) => !x.verwijderd || nuMs - Date.parse(x.bijgewerkt) < GRAFSTEEN_BEWAARTERMIJN_MS;
   doc.categorieen = doc.categorieen.filter(houd);
   doc.secties = doc.secties.filter(houd);
+  doc.personen = doc.personen.filter(houd);
   doc.taken = doc.taken.filter(houd);
   return doc;
 }
@@ -217,6 +233,7 @@ export function samenvoegen(a, b) {
     schemaVersie: SCHEMA_VERSIE,
     categorieen: voegLijstSamen(a.categorieen, b.categorieen),
     secties: voegLijstSamen(a.secties || [], b.secties || []),
+    personen: voegLijstSamen(a.personen || [], b.personen || []),
     taken: voegLijstSamen(a.taken, b.taken),
   }));
 }
@@ -230,6 +247,49 @@ export const actieveCategorieen = (doc) =>
 export const actieveTaken = (doc) => doc.taken.filter((t) => !t.verwijderd);
 export const actieveSecties = (doc, categorieId) =>
   doc.secties.filter((x) => !x.verwijderd && x.categorieId === categorieId).sort((a, b) => a.volgorde - b.volgorde || a.aangemaakt.localeCompare(b.aangemaakt));
+
+export const actievePersonen = (doc) =>
+  (doc.personen || []).filter((p) => !p.verwijderd).sort((a, b) => a.naam.localeCompare(b.naam, "nl", { sensitivity: "base" }));
+
+/* Zoekt een persoon op id of naam (hoofdletters maken niet uit). */
+export function zoekPersoon(doc, sleutel) {
+  if (!sleutel) return null;
+  const s = String(sleutel).trim().toLowerCase();
+  const lijst = actievePersonen(doc);
+  return lijst.find((p) => p.id === sleutel) || lijst.find((p) => p.naam.toLowerCase() === s) || null;
+}
+
+/* Maakt een persoon aan, of geeft de bestaande met dezelfde naam terug. */
+export function maakPersoon(doc, naam) {
+  const schoon = String(naam ?? "").trim().slice(0, 60);
+  if (!schoon) throw new Error("Geef een naam op.");
+  const bestaand = zoekPersoon(doc, schoon);
+  if (bestaand) return bestaand;
+  const tijd = nu();
+  const persoon = { id: nieuwId(), naam: schoon, aangemaakt: tijd, bijgewerkt: tijd };
+  doc.personen = doc.personen || [];
+  doc.personen.push(persoon);
+  return persoon;
+}
+
+/* Andere naam voor een persoon: taken die bij hem of haar liggen verhuizen mee. */
+export function hernoemPersoon(doc, id, naam) {
+  const p = (doc.personen || []).find((x) => x.id === id && !x.verwijderd);
+  const schoon = String(naam ?? "").trim().slice(0, 60);
+  if (!p || !schoon || p.naam === schoon) return p || null;
+  for (const t of actieveTaken(doc)) if (t.toegewezen === p.naam) werkTaakBij(t, { toegewezen: schoon });
+  p.naam = schoon;
+  p.bijgewerkt = nu();
+  return p;
+}
+
+/* Verwijdert een persoon; taken die bij hem of haar lagen, liggen daarna bij niemand. */
+export function verwijderPersoon(doc, id) {
+  const p = (doc.personen || []).find((x) => x.id === id && !x.verwijderd);
+  if (!p) return false;
+  for (const t of actieveTaken(doc)) if (t.toegewezen === p.naam) werkTaakBij(t, { toegewezen: null });
+  return verwijderItem(doc.personen, id);
+}
 
 export function zoekSectie(doc, categorieId, sleutel) {
   if (!sleutel || !categorieId) return null;
@@ -337,12 +397,14 @@ export function zetTerug(huidig, backup) {
     schemaVersie: SCHEMA_VERSIE,
     categorieen: b.categorieen.map(markeer),
     secties: b.secties.map(markeer),
+    personen: b.personen.map(markeer),
     taken: b.taken.map(markeer),
   };
   const inBackup = (lijst) => new Set(lijst.map((x) => x.id));
-  const catIds = inBackup(b.categorieen), sectieIds = inBackup(b.secties), taakIds = inBackup(b.taken);
+  const catIds = inBackup(b.categorieen), sectieIds = inBackup(b.secties), persoonIds = inBackup(b.personen), taakIds = inBackup(b.taken);
   for (const c of huidig.categorieen) if (!catIds.has(c.id)) resultaat.categorieen.push({ id: c.id, verwijderd: true, bijgewerkt: tijd });
   for (const x of huidig.secties || []) if (!sectieIds.has(x.id)) resultaat.secties.push({ id: x.id, verwijderd: true, bijgewerkt: tijd });
+  for (const p of huidig.personen || []) if (!persoonIds.has(p.id)) resultaat.personen.push({ id: p.id, verwijderd: true, bijgewerkt: tijd });
   for (const t of huidig.taken) if (!taakIds.has(t.id)) resultaat.taken.push({ id: t.id, verwijderd: true, bijgewerkt: tijd });
   return normaliseer(resultaat);
 }
@@ -360,19 +422,22 @@ export function plusDagen(iso, n) {
 
 const WEEKDAGEN = ["zo", "ma", "di", "wo", "do", "vr", "za"];
 const WEEKDAGEN_VOL = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"];
+const WEEKDAGEN_EN = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const WEEKDAGEN_EN_VOL = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
 /* Leest een deadline zoals iemand hem typt: "vandaag", "morgen", "vr", "+3", "14-1", "14/01/2027",
-   "1401", "2027-01-14". Geeft "" voor leeg, null voor onleesbaar, anders jjjj-mm-dd. */
+   "1401", "2027-01-14". Engels mag ook, los van de taalinstelling: "today", "tomorrow", "fri", "next week".
+   Geeft "" voor leeg, null voor onleesbaar, anders jjjj-mm-dd. */
 export function leesDatum(invoer, vandaag = isoDag()) {
   const s = String(invoer ?? "").trim().toLowerCase();
-  if (!s || s === "geen") return "";
-  if (s === "vandaag" || s === "v") return vandaag;
-  if (s === "morgen" || s === "m") return plusDagen(vandaag, 1);
-  if (s === "overmorgen") return plusDagen(vandaag, 2);
-  if (s === "volgende week") return plusDagen(vandaag, 7);
+  if (!s || s === "geen" || s === "none") return "";
+  if (s === "vandaag" || s === "v" || s === "today") return vandaag;
+  if (s === "morgen" || s === "m" || s === "tomorrow") return plusDagen(vandaag, 1);
+  if (s === "overmorgen" || s === "day after tomorrow") return plusDagen(vandaag, 2);
+  if (s === "volgende week" || s === "next week") return plusDagen(vandaag, 7);
   let r;
   if ((r = s.match(/^\+(\d{1,3})$/))) return plusDagen(vandaag, Number(r[1]));
-  const wd = WEEKDAGEN.indexOf(s) >= 0 ? WEEKDAGEN.indexOf(s) : WEEKDAGEN_VOL.indexOf(s);
+  const wd = [WEEKDAGEN, WEEKDAGEN_VOL, WEEKDAGEN_EN, WEEKDAGEN_EN_VOL].map((l) => l.indexOf(s)).find((i) => i >= 0) ?? -1;
   if (wd >= 0) {
     const [j, m, d] = vandaag.split("-").map(Number);
     const huidig = new Date(j, m - 1, d).getDay();

@@ -256,14 +256,14 @@ async function synchroniseer() {
   koppeling.bezig = true;
   let verstuurdeWijziging = false;
   try {
-    const st = await (await fetch(brugUrl("/api/status"), { cache: "no-store", signal: AbortSignal.timeout(2500) })).json();
+    const st = await (await fetch(brugUrl("/api/status"), { cache: "no-store", targetAddressSpace: "loopback", signal: AbortSignal.timeout(2500) })).json();
     if (st.app !== "doday") throw new Error("Onbekende dienst op deze poort");
     koppeling.map = st.map;
     if (st.stempel !== koppeling.stempel || koppeling.gewijzigd) {
       verstuurdeWijziging = koppeling.gewijzigd;
       koppeling.gewijzigd = false;
       const r = await fetch(brugUrl("/api/sync"), {
-        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+        method: "POST", cache: "no-store", targetAddressSpace: "loopback", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(doc), signal: AbortSignal.timeout(5000),
       });
       if (!r.ok) throw new Error(`Brug antwoordde ${r.status}`);

@@ -22,7 +22,7 @@ Alleen in de browser waarin je DoDay gebruikt (IndexedDB), op dat apparaat. Er g
 
 ## Hosten op GitHub Pages
 
-DoDay is een statische site zonder build-stap. Zet de repository op GitHub en kies bij *Settings → Pages* de branch `main` met de map `/ (root)`. De app werkt daarna op `https://<gebruiker>.github.io/doday/`. Hij is te installeren als app (PWA) en werkt offline.
+DoDay is een statische site zonder build-stap. Zet de repository op GitHub en kies bij *Settings → Pages* de branch `main` met de map `/ (root)`. De app werkt daarna op `https://<gebruiker>.github.io/<repository>/`; deze versie staat op https://vdkolk.github.io/DoDay/ (let op de hoofdletters). Hij is te installeren als app (PWA) en werkt offline.
 
 ## Claude koppelen (MCP)
 
@@ -63,7 +63,7 @@ Host je DoDay op een ander adres, voeg dat dan toe met `DODAY_ORIGINS=https://mi
 | `DODAY_NAAM` | naam waaronder de MCP taken oppakt | `Claude` |
 | `DODAY_GEEN_BRUG` | brug niet automatisch starten | – |
 
-Firefox, Brave en Chrome werken alle drie. Chrome en Brave vragen mogelijk één keer toestemming voor toegang tot het lokale netwerk.
+Firefox, Brave en Chrome werken alle drie. Chrome en Brave vragen één keer toestemming om apparaten op je lokale netwerk te benaderen: kies *Toestaan*, anders blijft de koppeling op "Claude offline" staan.
 
 ## Ontwikkelen
 

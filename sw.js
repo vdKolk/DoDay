@@ -2,7 +2,7 @@
    Network-first met cache-terugval, zodat een nieuwe versie direct wordt opgepikt.
    Verhoog CACHE_VERSIE bij elke wijziging aan de app-bestanden. */
 
-const CACHE_VERSIE = "doday-v4";
+const CACHE_VERSIE = "doday-v5";
 const KERN_BESTANDEN = [
   "./",
   "index.html",
@@ -41,8 +41,10 @@ self.addEventListener("fetch", (e) => {
     })));
     return;
   }
+  // cache "no-cache": altijd bij de server navragen of er een nieuwe versie is (GitHub Pages laat browsers
+  // bestanden 10 minuten bewaren); onveranderde bestanden komen als goedkope 304 terug.
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request.url, { cache: "no-cache", credentials: "same-origin" })
       .then((resp) => {
         const kopie = resp.clone();
         caches.open(CACHE_VERSIE).then((c) => c.put(e.request, kopie));

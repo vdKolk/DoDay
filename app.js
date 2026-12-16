@@ -15,7 +15,7 @@ import {
   werkTaakBij, verwijderItem, zetTerug, werkvolgorde, KLEUREN,
 } from "./model.js";
 
-const APP_VERSIE = "1.12.1"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const APP_VERSIE = "1.12.2"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -585,6 +585,7 @@ function renderHoofd() {
   const layout = layoutVoorWeergave();
   const start = ui.weergave === "start" && !ui.zoek.trim();
   inhoud.className = `hoofd-inhoud layout-${start ? "start" : layout}`;
+  inhoud.parentElement.className = `hoofd hoofd-${start ? "start" : layout}`; // voor de stijl met achtergrondfoto
   if (start) {
     kop.innerHTML = "";
     kop.hidden = true;

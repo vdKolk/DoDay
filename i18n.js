@@ -163,6 +163,7 @@ const EN = {
   "Versie van DoDay": "DoDay version",
   "Er is een nieuwe versie van DoDay ({versie}).": "A new version of DoDay is available ({versie}).",
   "Nu laden": "Load now",
+  "intro opnieuw afspelen": "replay the intro",
 
   // Kop en werkbalk
   "Naam van de categorie": "Category name",

@@ -1,0 +1,10 @@
+# macOS
+.DS_Store
+
+# Takenlijsten horen niet in deze (publieke) repository:
+# back-ups uit de app en de kopie van de MCP-koppeling
+doday-backup-*.json
+backup*.json
+.doday/
+node_modules/
+.claude/

@@ -1,0 +1,2025 @@
+/* DoDay: takenbeheer dat volledig in de browser leeft (IndexedDB), met back-ups als .json
+   en een optionele koppeling met Claude via de lokale brug (mcp/brug.js op 127.0.0.1).
+
+   Opbouw van dit bestand:
+   - toestand en hulpjes
+   - opslag (IndexedDB, met samenvoegen bij elke schrijfactie zodat tabbladen elkaar niet overschrijven)
+   - koppeling met Claude (synchroniseren met de brug)
+   - groepen per weergave (secties in de lijst = kolommen op het bord = dagen in de kalender)
+   - tekenen: topbalk, zijbalk, kop, lijst, bord, kalender, startpagina, detailpaneel, uitklappers
+   - acties en gebeurtenissen (klikken, typen, slepen) */
+
+import {
+  leegDocument, normaliseer, samenvoegen, gelijk, nu, nieuwId, isoDag, plusDagen, leesDatum,
+  actieveCategorieen, actieveTaken, actieveSecties, maakCategorie, maakSectie, maakTaak, maakReactie,
+  werkTaakBij, verwijderItem, zetTerug, werkvolgorde, KLEUREN,
+} from "./model.js";
+
+const APP_VERSIE = "1.12.1"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const STANDAARD_POORT = 47730;
+const CLAUDE = "Claude";
+const LS = {
+  weergave: "doday-weergave", layout: "doday-layout", filter: "doday-filter", sorteer: "doday-sorteer", groep: "doday-groep",
+  kleurmodus: "doday-kleurmodus", backup: "doday-backup", poort: "doday-poort", koppeling: "doday-koppeling",
+  ingeklapt: "doday-ingeklapt", naam: "doday-naam", startTab: "doday-starttab", zijbalk: "doday-zijbalk",
+  achtergrond: "doday-achtergrond", intro: "doday-intro",
+};
+/* Achtergrondfoto's (Unsplash-licentie, via Lorem Picsum) staan in achtergronden/; de lijst staat ook in index.html. */
+const ACHTERGRONDEN = [
+  { id: "fjord", naam: "Fjord", maker: "Alexey Topolyanskiy", url: "https://unsplash.com/photos/-oWyJoSqBRM" },
+  { id: "meer", naam: "Meer", maker: "Matteo Minelli", url: "https://unsplash.com/photos/hlnucYOsL-c" },
+  { id: "bergen", naam: "Bergen", maker: "Go Wild", url: "https://unsplash.com/photos/V0yAek6BgGk" },
+  { id: "canyon", naam: "Canyon", maker: "Philippe Wuyts", url: "https://unsplash.com/photos/_h7aBovKia4" },
+  { id: "zonsondergang", naam: "Zonsondergang", maker: "Kenneth Thewissen", url: "https://unsplash.com/photos/D76DklsG-5U" },
+  { id: "woestijn", naam: "Woestijn bij nacht", maker: "Tim de Groot", url: "https://unsplash.com/photos/yNGQ830uFB4" },
+];
+const STANDAARD_ACHTERGROND = "fjord";
+const ls = {
+  get(k, standaard) { try { const v = localStorage.getItem(k); return v === null ? standaard : JSON.parse(v); } catch { return standaard; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+/* ================= Toestand ================= */
+let doc = leegDocument();
+const ui = {
+  weergave: ls.get(LS.weergave, "start"),
+  layout: ls.get(LS.layout, "lijst"),       // lijst | bord | kalender
+  filter: ls.get(LS.filter, "open"),        // open | alles | klaar
+  sorteer: ls.get(LS.sorteer, "handmatig"), // handmatig | deadline | prioriteit | naam
+  groep: ls.get(LS.groep, "categorie"),     // Mijn taken: categorie | deadline
+  startTab: ls.get(LS.startTab, "binnenkort"),
+  zoek: "",
+  open: null,                // taak in het detailpaneel
+  snel: null,                // groep waarin "taak toevoegen" openstaat
+  snelTekst: {},             // getypte tekst per groep (gaat niet verloren bij wisselen)
+  pop: null,                 // open uitklapper: { soort, id, x, y, b, boven, maand }
+  hernoem: null,             // { soort: "cat"|"sectie", id, plek, tekst }
+  nieuweSectie: null,        // { tekst }
+  reactieTekst: "",
+  zijbalkOpen: false,        // smal scherm: zijbalk als laag
+  zijbalkDicht: ls.get(LS.zijbalk, false), // breed scherm: zijbalk ingeklapt
+  ingeklapt: ls.get(LS.ingeklapt, {}),
+  netAfgerond: new Map(),    // net afgevinkt (id → vorige status): blijft zichtbaar tot je van weergave wisselt
+  kalMaand: isoDag().slice(0, 7),
+  groepen: [],
+  basis: {},                 // waarde van titel/beschrijving bij het begin van het typen (conflictdetectie)
+  muisOmlaag: false,
+  renderWacht: null,
+};
+const koppeling = { status: "onbekend", stempel: null, gewijzigd: false, bezig: false, nogmaals: false, map: null, timer: null };
+
+/* ================= Hulpjes ================= */
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const veiligeKleur = (k) => (/^#[0-9a-fA-F]{6}$/.test(k) ? k : KLEUREN[0]);
+const MAANDEN = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+const MAANDEN_VOL = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
+const DAGEN = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"];
+const PRIO = { laag: "Laag", normaal: "Normaal", hoog: "Hoog" };
+const STATUS = { open: "Te doen", bezig: "Bezig", klaar: "Afgerond" };
+const SORTEER = { handmatig: "Handmatig", deadline: "Deadline", prioriteit: "Prioriteit", naam: "Naam" };
+const FILTER = { open: "Openstaande taken", alles: "Alle taken", klaar: "Afgeronde taken" };
+
+const mijnNaam = () => (ls.get(LS.naam, "") || "").trim();
+const wieNaam = (w) => (w === "ik" || w === "Ik" ? (mijnNaam() || "Ik") : w);
+function initialen(naam) {
+  const delen = String(naam).trim().split(/\s+/).filter(Boolean);
+  return ((delen[0]?.[0] || "?") + (delen.length > 1 ? delen.at(-1)[0] : "")).toUpperCase();
+}
+function avatarKleur(naam) { let h = 0; for (const c of String(naam)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return KLEUREN[h % KLEUREN.length]; }
+function avatar(wie, groot = false) {
+  const k = groot ? " groot" : "";
+  if (!wie) return `<span class="avatar leeg${k}" aria-hidden="true">${IC.persoon}</span>`;
+  if (wie === CLAUDE) return `<span class="avatar claude${k}" title="Claude">${IC.claude}</span>`;
+  const naam = wieNaam(wie);
+  return `<span class="avatar${k}" style="background:${avatarKleur(naam)}" title="${esc(naam)}">${esc(initialen(naam))}</span>`;
+}
+
+function datumUitIso(iso) { const [j, m, d] = iso.split("-").map(Number); return new Date(j, m - 1, d); }
+function deadlineTekst(iso) {
+  const v = isoDag();
+  if (iso === v) return "Vandaag";
+  if (iso === plusDagen(v, 1)) return "Morgen";
+  if (iso === plusDagen(v, -1)) return "Gisteren";
+  const d = datumUitIso(iso);
+  if (iso > v && iso <= plusDagen(v, 6)) return DAGEN[d.getDay()].replace(/^./, (c) => c.toUpperCase());
+  return `${d.getDate()} ${MAANDEN[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""}`;
+}
+function deadlineKlasse(t) {
+  if (!t.deadline || t.status === "klaar") return "";
+  const v = isoDag();
+  return t.deadline < v ? "te-laat" : t.deadline === v ? "vandaag" : t.deadline === plusDagen(v, 1) ? "morgen" : "";
+}
+const deadlineHtml = (t) => (t.deadline ? `<span class="deadline ${deadlineKlasse(t)}">${deadlineTekst(t.deadline)}</span>` : "");
+const twee = (n) => String(n).padStart(2, "0");
+function tijdstip(iso) { const d = new Date(iso); return `${twee(d.getDate())}-${twee(d.getMonth() + 1)}-${d.getFullYear()} ${twee(d.getHours())}:${twee(d.getMinutes())}`; }
+function relatief(iso) {
+  const d = new Date(iso), min = (Date.now() - d) / 60000, uur = `${twee(d.getHours())}:${twee(d.getMinutes())}`;
+  if (min < 1) return "zojuist";
+  if (min < 60) return `${Math.floor(min)} min geleden`;
+  const dag = isoDag(d);
+  if (dag === isoDag()) return `vandaag om ${uur}`;
+  if (dag === plusDagen(isoDag(), -1)) return `gisteren om ${uur}`;
+  return `${d.getDate()} ${MAANDEN[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : ""} om ${uur}`;
+}
+function hash(s) { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); }
+const linkify = (escaped) => escaped.replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+
+/* Verwijzing naar een taak om in Claude te plakken of naartoe te slepen: leesbaar voor mensen,
+   en met het id zodat Claude hem via de DoDay-MCP precies terugvindt. */
+const taakLink = (id) => `${location.origin}${location.pathname}#taak=${id}`;
+function claudeVerwijzing(t) {
+  const c = catVan(effCat(t)), s = sectieVan(effSectie(t));
+  const meta = [];
+  if (c) meta.push(`Categorie: ${c.naam}${s ? " › " + s.naam : ""}`);
+  if (t.deadline) meta.push(`Deadline: ${datumUitIso(t.deadline).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" })}`);
+  if (t.prioriteit) meta.push(`Prioriteit: ${PRIO[t.prioriteit].toLowerCase()}`);
+  meta.push(`Status: ${STATUS[t.status].toLowerCase()}`);
+  if (t.toegewezen) meta.push(`Toegewezen aan: ${wieNaam(t.toegewezen)}`);
+  const regels = [`DoDay-taak "${t.titel}" (id: ${t.id})`, meta.join(" · ")];
+  if (t.notitie.trim()) regels.push("", t.notitie.trim());
+  if (t.subtaken.length) regels.push("", "Subtaken:", ...t.subtaken.map((x) => `- [${x.klaar ? "x" : " "}] ${x.titel}`));
+  regels.push("", `Gebruik de DoDay-MCP om deze taak op te halen of op te pakken (taak: "${t.id}").`);
+  if (/^https?:$/.test(location.protocol)) regels.push(`Openen in DoDay: ${taakLink(t.id)}`);
+  return regels.join("\n");
+}
+const claudeKnop = (t) => `<button class="claude-knop" data-actie="claude-kopie" data-id="${esc(t.id)}" title="Verwijzing voor Claude kopiëren (c)" aria-label="Verwijzing voor Claude kopiëren">${IC.claude}</button>`;
+
+const taakVan = (id) => doc.taken.find((t) => t.id === id && !t.verwijderd);
+const catVan = (id) => (id ? doc.categorieen.find((c) => c.id === id && !c.verwijderd) : null);
+const sectieVan = (id) => (id ? doc.secties.find((x) => x.id === id && !x.verwijderd) : null);
+/* Verwijzing naar een verdwenen categorie/sectie telt als "zonder" (de taak blijft dan altijd zichtbaar). */
+const effCat = (t) => (catVan(t.categorieId) ? t.categorieId : null);
+function effSectie(t) { const c = effCat(t); const s = sectieVan(t.sectieId); return c && s && s.categorieId === c ? s.id : null; }
+
+const IC = {
+  vink: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  pijl: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  links: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4L6 8l4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  omlaag: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  kruis: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  dicht: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l4 4-4 4M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  prullenbak: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  puntjes: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/></svg>',
+  lijst: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="2.6" cy="4" r="1" fill="currentColor"/><circle cx="2.6" cy="8" r="1" fill="currentColor"/><circle cx="2.6" cy="12" r="1" fill="currentColor"/></svg>',
+  bord: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.5" width="3.6" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="6.2" y="2.5" width="3.6" height="7.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="10.6" y="2.5" width="3.6" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  kalender: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2 6.5h12M5.5 1.8v2.4M10.5 1.8v2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+  huis: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.2L8 2.8l5.5 4.4V13a.7.7 0 01-.7.7H9.6V10H6.4v3.7H3.2a.7.7 0 01-.7-.7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  rondje: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 8.2l1.8 1.8 3.3-3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  zoek: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.3 10.3l3.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  menu: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  notitie: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+  subtaak: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v6.5a2 2 0 002 2h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="11.5" cy="11" r="2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  reactie: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10a1 1 0 011 1v6a1 1 0 01-1 1H7l-3 2.5V11.5H3a1 1 0 01-1-1v-6a1 1 0 011-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  greep: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/></g></svg>',
+  claude: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.3 4.1 4.3.1-3.5 2.5 1.3 4.1L8 10.1l-3.4 2.5 1.3-4.1L2.4 6l4.3-.1z" fill="currentColor"/></svg>',
+  persoon: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.8" r="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 13.5c.6-2.4 2.6-3.8 5-3.8s4.4 1.4 5 3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+  filter: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11L9.3 8.6v4l-2.6 1.2V8.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  sorteer: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5v11M2.5 11L5 13.5 7.5 11M11 13.5v-11M8.5 5L11 2.5 13.5 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  groep: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="2" y="9.5" width="12" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+};
+
+/* ================= Opslag (IndexedDB) ================= */
+let dbBelofte;
+function db() {
+  dbBelofte ??= new Promise((ok, fout) => {
+    const r = indexedDB.open("doday", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("data");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => fout(r.error);
+  });
+  return dbBelofte;
+}
+async function idbGet(sleutel) {
+  const d = await db();
+  return new Promise((ok, fout) => { const r = d.transaction("data").objectStore("data").get(sleutel); r.onsuccess = () => ok(r.result); r.onerror = () => fout(r.error); });
+}
+async function idbPut(sleutel, waarde) {
+  const d = await db();
+  return new Promise((ok, fout) => { const tx = d.transaction("data", "readwrite"); tx.objectStore("data").put(waarde, sleutel); tx.oncomplete = () => ok(); tx.onerror = () => fout(tx.error); });
+}
+const kanaal = "BroadcastChannel" in window ? new BroadcastChannel("doday") : null;
+
+/* Lezen, samenvoegen en schrijven in één transactie: zo overschrijven twee tabbladen elkaars werk nooit. */
+async function bewaar() {
+  try {
+    const d = await db();
+    const opgeslagen = await new Promise((ok, fout) => {
+      const tx = d.transaction("data", "readwrite");
+      const store = tx.objectStore("data");
+      let resultaat = doc;
+      const r = store.get("document");
+      r.onsuccess = () => {
+        try { if (r.result) resultaat = samenvoegen(normaliseer(r.result), doc); } catch { resultaat = doc; }
+        store.put(resultaat, "document");
+      };
+      tx.oncomplete = () => ok(resultaat);
+      tx.onerror = () => fout(tx.error);
+    });
+    kanaal?.postMessage("gewijzigd");
+    const samen = samenvoegen(doc, opgeslagen);
+    if (!gelijk(samen, doc)) { doc = samen; koppeling.gewijzigd = true; renderVanBuiten(); }
+  } catch (e) {
+    toast(`Opslaan mislukt: ${e.message}`);
+  }
+}
+
+/* Elke wijziging loopt hierlangs: aanpassen, normaliseren, bewaren, synchroniseren, tekenen. */
+function wijzig(fn, renderOpties) {
+  const resultaat = fn();
+  doc = normaliseer(doc);
+  bewaar();
+  koppeling.gewijzigd = true;
+  planSync(400);
+  render(renderOpties);
+  return resultaat;
+}
+function wijzigTaak(id, velden, renderOpties) {
+  wijzig(() => { const t = taakVan(id); if (t) werkTaakBij(t, velden); }, renderOpties);
+}
+
+/* ================= Koppeling met Claude (brug op 127.0.0.1) ================= */
+const koppelingAan = () => ls.get(LS.koppeling, true);
+const poort = () => Number(ls.get(LS.poort, STANDAARD_POORT)) || STANDAARD_POORT;
+const brugUrl = (pad) => `http://127.0.0.1:${poort()}${pad}`;
+
+function planSync(ms) {
+  clearTimeout(koppeling.timer);
+  koppeling.timer = setTimeout(synchroniseer, ms);
+}
+
+async function synchroniseer() {
+  clearTimeout(koppeling.timer);
+  if (!koppelingAan()) { zetKoppeling("uit"); return; }
+  if (koppeling.bezig) { koppeling.nogmaals = true; return; }
+  koppeling.bezig = true;
+  let verstuurdeWijziging = false;
+  try {
+    const st = await (await fetch(brugUrl("/api/status"), { cache: "no-store", signal: AbortSignal.timeout(2500) })).json();
+    if (st.app !== "doday") throw new Error("Onbekende dienst op deze poort");
+    koppeling.map = st.map;
+    if (st.stempel !== koppeling.stempel || koppeling.gewijzigd) {
+      verstuurdeWijziging = koppeling.gewijzigd;
+      koppeling.gewijzigd = false;
+      const r = await fetch(brugUrl("/api/sync"), {
+        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(doc), signal: AbortSignal.timeout(5000),
+      });
+      if (!r.ok) throw new Error(`Brug antwoordde ${r.status}`);
+      const antwoord = await r.json();
+      const binnen = normaliseer(antwoord.document);
+      const samen = samenvoegen(doc, binnen); // doc kan intussen lokaal gewijzigd zijn
+      koppeling.stempel = antwoord.stempel;
+      if (!gelijk(samen, binnen)) koppeling.gewijzigd = true;
+      if (!gelijk(samen, doc)) {
+        doc = samen;
+        renderVanBuiten();
+        await bewaar();
+      }
+    }
+    zetKoppeling("verbonden");
+  } catch {
+    if (verstuurdeWijziging) koppeling.gewijzigd = true;
+    zetKoppeling("offline");
+  } finally {
+    koppeling.bezig = false;
+    if (koppeling.nogmaals) { koppeling.nogmaals = false; planSync(50); }
+    else if (koppelingAan()) planSync(document.hidden ? 30000 : koppeling.status === "verbonden" ? 3000 : 15000);
+  }
+}
+
+function zetKoppeling(status) {
+  if (koppeling.status === status) return;
+  koppeling.status = status;
+  renderIndicatoren();
+  if (ui.weergave === "start") render({ paneel: false });
+}
+
+/* Wijzigingen van buitenaf (Claude of een ander tabblad): tekenen zonder werk in uitvoering te verstoren. */
+function renderVanBuiten() {
+  if (ui.open && !taakVan(ui.open)) ui.open = null;
+  render({ paneel: false, vanBuiten: true });
+}
+
+/* ================= Back-ups ================= */
+function backupActueel() {
+  const b = ls.get(LS.backup, null);
+  return !!b && b.hash === hash(JSON.stringify(doc));
+}
+
+function maakBackup() {
+  const inhoud = { ...doc, app: "DoDay", appVersie: APP_VERSIE, gemaakt: new Date().toISOString() };
+  const blob = new Blob([JSON.stringify(inhoud, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `doday-backup-${isoDag()}.json`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  ls.set(LS.backup, { hash: hash(JSON.stringify(doc)), datum: new Date().toISOString() });
+  renderIndicatoren();
+  toast("Back-up gedownload. Bewaar het bestand op een veilige plek.");
+}
+
+async function zetBackupTerug(bestand) {
+  let backup;
+  try { backup = normaliseer(JSON.parse(await bestand.text())); }
+  catch (e) { toast(`Dit bestand is geen DoDay-back-up (${e.message}).`); return; }
+  const aantal = actieveTaken(backup).length, cats = actieveCategorieen(backup).length;
+  const keuze = await dialoog({
+    titel: "Back-up terugzetten?",
+    tekst: `<p>In <b>${esc(bestand.name)}</b> staan ${aantal} taken en ${cats} categorieën.</p>
+      <p>Je huidige takenlijst wordt hierdoor <b>vervangen</b>: taken die niet in de back-up staan, verdwijnen. Maak eventueel eerst een back-up van de huidige stand.</p>`,
+    knoppen: [{ label: "Annuleren", waarde: null }, { label: "Terugzetten", waarde: "ja", soort: "gevaar" }],
+  });
+  if (keuze !== "ja") return;
+  ui.open = null;
+  wijzig(() => { doc = zetTerug(doc, backup); });
+  ls.set(LS.backup, { hash: hash(JSON.stringify(doc)), datum: new Date().toISOString() });
+  renderIndicatoren();
+  toast("Back-up teruggezet.");
+}
+
+/* ================= Groepen per weergave ================= */
+function weergaveGeldig() {
+  if (ui.weergave.startsWith("cat:") && !catVan(ui.weergave.slice(4))) ui.weergave = "mijn";
+  if (!["start", "mijn", "claude", "geen"].includes(ui.weergave) && !ui.weergave.startsWith("cat:")) ui.weergave = "start";
+}
+const isCatWeergave = () => ui.weergave.startsWith("cat:");
+const huidigeCatId = () => (isCatWeergave() ? ui.weergave.slice(4) : null);
+const layoutVoorWeergave = () => (ui.weergave === "start" || ui.zoek.trim() ? "lijst" : ui.layout);
+
+const isAfgerond = (t) => t.status === "klaar" && !ui.netAfgerond.has(t.id);
+function zichtbaar(t) {
+  if (ui.filter === "open") return !isAfgerond(t);
+  if (ui.filter === "klaar") return t.status === "klaar";
+  return true;
+}
+const prioRang = (t) => ({ hoog: 0, normaal: 1, laag: 2 }[t.prioriteit] ?? 3);
+function sorteer(lijst) {
+  const basis = (a, b) => isAfgerond(a) - isAfgerond(b);
+  const verder = {
+    handmatig: (a, b) => a.volgorde - b.volgorde || a.aangemaakt.localeCompare(b.aangemaakt),
+    deadline: (a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999") || a.volgorde - b.volgorde,
+    prioriteit: (a, b) => prioRang(a) - prioRang(b) || a.volgorde - b.volgorde,
+    naam: (a, b) => a.titel.localeCompare(b.titel, "nl", { sensitivity: "base" }),
+  }[ui.sorteer] || ((a, b) => a.volgorde - b.volgorde);
+  return lijst.sort((a, b) => basis(a, b) || verder(a, b));
+}
+
+function scopeTaken() {
+  const taken = actieveTaken(doc);
+  if (ui.weergave === "claude") return taken.filter((t) => t.toegewezen === CLAUDE);
+  if (ui.weergave === "geen") return taken.filter((t) => !effCat(t));
+  if (isCatWeergave()) return taken.filter((t) => effCat(t) === huidigeCatId());
+  return taken;
+}
+function scopeNieuw() {
+  if (ui.weergave === "claude") return { toegewezen: CLAUDE };
+  if (ui.weergave === "geen") return { categorieId: null };
+  if (isCatWeergave()) return { categorieId: huidigeCatId() };
+  return {};
+}
+
+/* Een groep is een sectie in de lijst, een kolom op het bord en een dag in de kalender.
+   nieuw: velden voor een taak die hier wordt toegevoegd of naartoe gesleept (null = niet toegestaan).
+   sorteerbaar: slepen binnen de groep verandert de volgorde. */
+function berekenGroepen() {
+  const z = ui.zoek.trim().toLowerCase();
+  if (z) {
+    const gevonden = actieveTaken(doc).filter((t) => t.titel.toLowerCase().includes(z) || t.notitie.toLowerCase().includes(z)
+      || t.subtaken.some((s) => s.titel.toLowerCase().includes(z)) || t.reacties.some((r) => r.tekst.toLowerCase().includes(z)));
+    return [{ sleutel: "zoek", titel: `Resultaten voor “${ui.zoek.trim()}”`, taken: sorteer(gevonden), nieuw: null, sorteerbaar: false }];
+  }
+  if (ui.weergave === "start") return [{ sleutel: "start", titel: "", taken: [], nieuw: {}, sorteerbaar: false }];
+  if (ui.layout === "kalender") return kalenderGroepen();
+  const handmatig = ui.sorteer === "handmatig";
+  const scope = scopeTaken();
+
+  if (isCatWeergave()) {
+    const catId = huidigeCatId();
+    const secties = actieveSecties(doc, catId);
+    const zonderAlle = scope.filter((t) => !effSectie(t));
+    const groepen = [];
+    if (zonderAlle.length || !secties.length) {
+      groepen.push({ sleutel: `sx:${catId}:`, titel: secties.length ? "Zonder sectie" : "Taken", taken: sorteer(zonderAlle.filter(zichtbaar)), nieuw: { categorieId: catId, sectieId: null }, sorteerbaar: handmatig });
+    }
+    for (const s of secties) {
+      groepen.push({ sleutel: `sx:${catId}:${s.id}`, titel: s.naam, sectie: s, taken: sorteer(scope.filter((t) => effSectie(t) === s.id && zichtbaar(t))), nieuw: { categorieId: catId, sectieId: s.id }, sorteerbaar: handmatig });
+    }
+    return groepen;
+  }
+
+  if (ui.weergave === "claude") {
+    const status = (t) => ui.netAfgerond.get(t.id) || t.status;
+    const groepen = [
+      { sleutel: "cl:bezig", titel: "Bezig", kleur: "var(--blauw)", taken: sorteer(scope.filter((t) => status(t) === "bezig")), nieuw: { toegewezen: CLAUDE, status: "bezig" }, sorteerbaar: handmatig },
+      { sleutel: "cl:open", titel: "Te doen", taken: sorteer(scope.filter((t) => status(t) === "open")), nieuw: { toegewezen: CLAUDE, status: "open" }, sorteerbaar: handmatig },
+    ];
+    if (ui.filter !== "open") groepen.push({ sleutel: "cl:klaar", titel: "Afgerond", kleur: "var(--groen)", taken: scope.filter((t) => status(t) === "klaar").sort((a, b) => (b.afgerond || "").localeCompare(a.afgerond || "")), nieuw: { toegewezen: CLAUDE, status: "klaar" }, sorteerbaar: false });
+    if (ui.filter === "klaar") return groepen.slice(2);
+    return groepen;
+  }
+
+  if (ui.weergave === "geen") {
+    return [{ sleutel: "geen", titel: "Taken", taken: sorteer(scope.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig }];
+  }
+
+  // Mijn taken
+  if (ui.groep === "deadline") {
+    const v = isoDag(), week = plusDagen(v, 7);
+    const zicht = scope.filter(zichtbaar);
+    const opDatum = (lijst) => lijst.sort((a, b) => isAfgerond(a) - isAfgerond(b) || a.deadline.localeCompare(b.deadline) || a.volgorde - b.volgorde);
+    return [
+      { sleutel: "dl:laat", titel: "Te laat", kleur: "var(--rood)", taken: opDatum(zicht.filter((t) => t.deadline && t.deadline < v)), nieuw: null, sorteerbaar: false, verbergLeeg: true },
+      { sleutel: "dl:vandaag", titel: "Vandaag", taken: opDatum(zicht.filter((t) => t.deadline === v)), nieuw: { deadline: v }, sorteerbaar: false },
+      { sleutel: "dl:week", titel: "Komende 7 dagen", taken: opDatum(zicht.filter((t) => t.deadline > v && t.deadline <= week)), nieuw: { deadline: plusDagen(v, 1) }, sorteerbaar: false },
+      { sleutel: "dl:later", titel: "Later", taken: opDatum(zicht.filter((t) => t.deadline > week)), nieuw: null, sorteerbaar: false, verbergLeeg: true },
+      { sleutel: "dl:geen", titel: "Zonder deadline", taken: sorteer(zicht.filter((t) => !t.deadline)), nieuw: { deadline: null }, sorteerbaar: handmatig },
+    ].filter((g) => !g.verbergLeeg || g.taken.length);
+  }
+  const groepen = [];
+  const cats = actieveCategorieen(doc);
+  const zonder = scope.filter((t) => !effCat(t));
+  if (zonder.length || !cats.length) groepen.push({ sleutel: "c:", titel: "Zonder categorie", taken: sorteer(zonder.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig });
+  for (const c of cats) {
+    groepen.push({ sleutel: `c:${c.id}`, titel: c.naam, kleur: veiligeKleur(c.kleur), cat: c, taken: sorteer(scope.filter((t) => effCat(t) === c.id && zichtbaar(t))), nieuw: { categorieId: c.id }, sorteerbaar: handmatig });
+  }
+  return groepen;
+}
+
+function kalenderDagen(maand) {
+  const [j, m] = maand.split("-").map(Number);
+  const eerste = new Date(j, m - 1, 1);
+  const start = new Date(j, m - 1, 1 - ((eerste.getDay() + 6) % 7)); // maandag ervoor
+  const laatste = new Date(j, m, 0);
+  const eind = new Date(j, m - 1, laatste.getDate() + (6 - ((laatste.getDay() + 6) % 7)));
+  const dagen = [];
+  for (let d = new Date(start); d <= eind; d.setDate(d.getDate() + 1)) dagen.push(isoDag(d));
+  return dagen;
+}
+
+function kalenderGroepen() {
+  const scope = scopeTaken().filter((t) => t.deadline && zichtbaar(t));
+  const nieuw = scopeNieuw();
+  return kalenderDagen(ui.kalMaand).map((dag) => ({
+    sleutel: `dag:${dag}`, titel: dag, dag,
+    taken: sorteer(scope.filter((t) => t.deadline === dag)),
+    nieuw: { ...nieuw, deadline: dag }, sorteerbaar: false,
+  }));
+}
+
+/* ================= Tekenen ================= */
+function render({ paneel = true, vanBuiten = false } = {}) {
+  // Tijdens een muisklik niet opnieuw tekenen: anders verdwijnt het element onder de muis en valt de klik weg.
+  if (ui.muisOmlaag) {
+    const w = ui.renderWacht || {};
+    ui.renderWacht = { paneel: paneel || !!w.paneel, vanBuiten: vanBuiten || !!w.vanBuiten };
+    return;
+  }
+  weergaveGeldig();
+  const actief = document.activeElement;
+  const fk = actief?.dataset?.fk;
+  let selectie = null;
+  try { if (fk && typeof actief.selectionStart === "number") selectie = [actief.selectionStart, actief.selectionEnd]; } catch {}
+
+  document.body.classList.toggle("paneel-open", !!ui.open);
+  document.body.classList.toggle("zijbalk-open", ui.zijbalkOpen);
+  document.body.classList.toggle("zijbalk-dicht", ui.zijbalkDicht);
+  renderIndicatoren();
+  renderZijbalk();
+  renderHoofd();
+  if (paneel || vanBuiten) renderPaneel(vanBuiten && !paneel);
+  renderPop();
+
+  if (fk) {
+    const el = document.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+    if (el && el !== document.activeElement) {
+      el.focus({ preventScroll: true });
+      if (selectie) try { el.setSelectionRange(...selectie); } catch {}
+    }
+  }
+  for (const ta of document.querySelectorAll("textarea[data-auto]")) pasHoogteAan(ta);
+}
+function pasHoogteAan(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+
+function renderTopbar() {
+  $("#topbar").innerHTML = `
+    <button class="topknop" data-actie="zijbalk" aria-label="Zijbalk tonen of verbergen">${IC.menu}</button>
+    <div class="brand" data-actie="weergave" data-weergave="start" title="Start">
+      <img class="brand-mark" src="icons/icon.svg" alt=""><div class="brand-title">Do<span>Day</span></div>
+    </div>
+    <button class="nieuw-knop" data-pop="nieuw">${IC.plus}<span>Nieuw</span></button>
+    <label class="zoekveld">${IC.zoek}<input type="search" id="zoek" data-fk="zoek" placeholder="Zoeken" autocomplete="off" aria-label="Zoeken in taken"><kbd>/</kbd></label>
+    <div class="topbar-acties" id="indicatoren"></div>`;
+}
+
+function renderIndicatoren() {
+  const el = $("#indicatoren");
+  if (!el) return;
+  const st = koppeling.status;
+  const koppelTekst = { verbonden: "Claude gekoppeld", offline: "Claude offline", uit: "Koppeling uit", onbekend: "Koppelen…" }[st];
+  const heeftData = doc.taken.length || doc.categorieen.length;
+  const actueel = backupActueel();
+  const b = ls.get(LS.backup, null);
+  el.innerHTML = `
+    <button class="koppeling koppeling-${st}" data-actie="koppeling" title="${esc(st === "verbonden" ? `Gesynchroniseerd met ${koppeling.map || "de brug"}` : "Uitleg over de koppeling met Claude")}">
+      <span class="stip"></span><span class="verberg-smal">${koppelTekst}</span></button>
+    ${heeftData ? `<button class="backup-indicator ${actueel ? "ok" : "let-op"}" data-actie="backup"
+        title="${esc(actueel ? `Alles staat in de back-up van ${b ? tijdstip(b.datum) : ""}` : "Er zijn wijzigingen die nog niet in een back-up staan. Klik om er een te downloaden.")}">
+        Back-up<span class="verberg-smal"> ${actueel ? "actueel" : "maken"}</span></button>` : ""}
+    <button class="top-avatar" data-pop="menu" title="${esc(mijnNaam() || "Instellingen")}" aria-label="Instellingen">${avatar("ik")}</button>`;
+}
+
+const catIcoon = (c, groot = false) => `<span class="cat-icoon${groot ? " groot" : ""}" style="background:${veiligeKleur(c.kleur)}">${esc(initialen(c.naam).slice(0, 1))}</span>`;
+
+function renderZijbalk() {
+  const taken = actieveTaken(doc);
+  const open = taken.filter((t) => t.status !== "klaar");
+  const v = isoDag();
+  const laat = open.filter((t) => t.deadline && t.deadline < v);
+  const voorClaude = open.filter((t) => t.toegewezen === CLAUDE);
+  const actief = (w) => (ui.weergave === w && !ui.zoek ? "actief" : "");
+  const navItem = (w, icoon, label, extra = "", attr = "") => `
+    <button class="nav-item ${actief(w)}" data-actie="weergave" data-weergave="${w}" ${attr}>
+      <span class="nav-icoon">${icoon}</span><span class="nav-label">${label}</span>${extra}</button>`;
+  const cats = actieveCategorieen(doc);
+  const zonder = open.filter((t) => !effCat(t));
+
+  $("#zijbalk").innerHTML = `
+    <div class="nav">
+      ${navItem("start", IC.huis, "Start")}
+      ${navItem("mijn", IC.rondje, "Mijn taken", laat.length ? `<span class="telling rood" title="Te laat">${laat.length}</span>` : open.length ? `<span class="telling">${open.length}</span>` : "")}
+      ${navItem("claude", `<span class="claude-icoon">${IC.claude}</span>`, "Claude", voorClaude.length ? `<span class="telling">${voorClaude.length}</span>` : "", 'data-claude-drop title="Sleep een taak hierheen om hem aan Claude toe te wijzen"')}
+    </div>
+    <div class="nav-kop"><span>Categorieën</span>
+      <button class="nav-kop-knop" data-actie="nieuwe-cat" title="Nieuwe categorie" aria-label="Nieuwe categorie">${IC.plus}</button></div>
+    <div class="cat-lijst">
+      ${cats.map((c) => {
+        const n = open.filter((t) => effCat(t) === c.id).length;
+        if (ui.hernoem?.soort === "cat" && ui.hernoem.id === c.id && ui.hernoem.plek === "zijbalk") {
+          return `<div class="cat-item">${catIcoon(c)}<input class="cat-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="Nieuwe naam"></div>`;
+        }
+        return `<div class="cat-item-houder">
+          <div class="cat-item ${actief("cat:" + c.id)}" role="button" tabindex="0" data-actie="weergave" data-weergave="cat:${esc(c.id)}"
+            draggable="true" data-cat-sleep="${esc(c.id)}" data-cat-drop="${esc(c.id)}">
+            ${catIcoon(c)}<span class="nav-label">${esc(c.naam)}</span>${n ? `<span class="telling">${n}</span>` : ""}</div>
+          <button class="cat-meer" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="Opties voor ${esc(c.naam)}">${IC.puntjes}</button>
+        </div>`;
+      }).join("")}
+      ${zonder.length ? `<div class="cat-item-houder"><div class="cat-item ${actief("geen")}" role="button" tabindex="0" data-actie="weergave" data-weergave="geen" data-cat-drop="">
+        <span class="cat-icoon leeg"></span><span class="nav-label">Zonder categorie</span><span class="telling">${zonder.length}</span></div></div>` : ""}
+      <button class="nav-toevoegen" data-actie="nieuwe-cat">${IC.plus} Categorie toevoegen</button>
+    </div>
+    <div class="zijbalk-voet">
+      <p>Je taken staan alleen in deze browser.</p>
+      <button data-actie="backup">Back-up downloaden</button>
+    </div>`;
+}
+
+function renderHoofd() {
+  ui.groepen = berekenGroepen();
+  const kop = $("#hoofdKop"), inhoud = $("#hoofdInhoud");
+  const layout = layoutVoorWeergave();
+  const start = ui.weergave === "start" && !ui.zoek.trim();
+  inhoud.className = `hoofd-inhoud layout-${start ? "start" : layout}`;
+  if (start) {
+    kop.innerHTML = "";
+    kop.hidden = true;
+    inhoud.innerHTML = renderStart();
+    return;
+  }
+  kop.hidden = false;
+  kop.innerHTML = renderKop();
+  if (layout === "bord") inhoud.innerHTML = renderBord();
+  else if (layout === "kalender") inhoud.innerHTML = renderKalender();
+  else inhoud.innerHTML = renderLijst();
+}
+
+function renderKop() {
+  const zoek = ui.zoek.trim();
+  let icoon, titel, menu = "";
+  if (zoek) { icoon = `<span class="kop-icoon neutraal">${IC.zoek}</span>`; titel = `<h1>Zoeken</h1>`; }
+  else if (isCatWeergave()) {
+    const c = catVan(huidigeCatId());
+    icoon = catIcoon(c, true);
+    titel = ui.hernoem?.soort === "cat" && ui.hernoem.id === c.id && ui.hernoem.plek === "kop"
+      ? `<input class="kop-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="Naam van de categorie">`
+      : `<h1 class="klikbaar" data-actie="hernoem-cat" data-id="${esc(c.id)}" data-plek="kop" title="Klik om de naam te wijzigen">${esc(c.naam)}</h1>`;
+    menu = `<button class="icoonknop" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="Opties voor deze categorie">${IC.omlaag}</button>`;
+  } else if (ui.weergave === "claude") { icoon = `<span class="kop-icoon claude">${IC.claude}</span>`; titel = "<h1>Toegewezen aan Claude</h1>"; }
+  else if (ui.weergave === "geen") { icoon = `<span class="kop-icoon neutraal">${IC.lijst}</span>`; titel = "<h1>Zonder categorie</h1>"; }
+  else { icoon = avatar("ik", true); titel = "<h1>Mijn taken</h1>"; }
+
+  const layout = layoutVoorWeergave();
+  const tab = (w, ic, l) => `<button class="tab ${layout === w ? "aan" : ""}" data-actie="layout" data-waarde="${w}" role="tab" aria-selected="${layout === w}">${ic} ${l}</button>`;
+  const magToevoegen = ui.groepen.some((g) => g.nieuw && g.nieuw.status !== "klaar");
+  return `
+    <div class="kop-rij">${icoon}${titel}${menu}</div>
+    ${zoek ? "" : `<div class="tabs" role="tablist">${tab("lijst", IC.lijst, "Lijst")}${tab("bord", IC.bord, "Bord")}${tab("kalender", IC.kalender, "Kalender")}</div>`}
+    <div class="werkbalk">
+      <div class="werkbalk-links">
+        ${magToevoegen ? `<div class="knopgroep"><button class="knop primair" data-actie="nieuwe-taak">${IC.plus} Taak toevoegen</button>${isCatWeergave() && layout !== "kalender" ? `<button class="knop primair knop-pijl" data-pop="toevoegen" aria-label="Meer toevoegen">${IC.omlaag}</button>` : ""}</div>` : ""}
+      </div>
+      <div class="werkbalk-rechts">
+        ${zoek ? "" : `<button class="knop licht ${ui.filter !== "open" ? "actief" : ""}" data-pop="filter">${IC.filter} ${FILTER[ui.filter]}</button>`}
+        ${layout === "kalender" || zoek ? "" : `<button class="knop licht ${ui.sorteer !== "handmatig" ? "actief" : ""}" data-pop="sorteer">${IC.sorteer} Sorteren${ui.sorteer !== "handmatig" ? ": " + SORTEER[ui.sorteer] : ""}</button>`}
+        ${ui.weergave === "mijn" && layout !== "kalender" && !zoek ? `<button class="knop licht" data-pop="groep">${IC.groep} Groeperen: ${ui.groep === "deadline" ? "Deadline" : "Categorie"}</button>` : ""}
+      </div>
+    </div>`;
+}
+
+/* ---------- Lijst ---------- */
+function kolommen() {
+  const k = ["naam", "toegewezen", "deadline", "prio", "status"];
+  if (ui.zoek.trim() || ui.weergave === "claude" || (ui.weergave === "mijn" && ui.groep === "deadline")) k.push("cat");
+  return k;
+}
+const KOLOM_TITEL = { naam: "Taaknaam", toegewezen: "Toegewezen", deadline: "Deadline", prio: "Prioriteit", status: "Status", cat: "Categorie" };
+const KOLOM_BREEDTE = { naam: "minmax(280px, 1fr)", toegewezen: "150px", deadline: "124px", prio: "112px", status: "112px", cat: "180px" };
+
+function renderLijst() {
+  const k = kolommen();
+  const sjabloon = k.map((x) => KOLOM_BREEDTE[x]).join(" ");
+  const geenTaken = !actieveTaken(doc).length && !ui.zoek.trim();
+  const magSectie = isCatWeergave() && !ui.zoek.trim();
+  return `<div class="lijst" style="--kolommen:${sjabloon}">
+    <div class="lijst-kop">${k.map((x) => `<div class="kop-cel">${KOLOM_TITEL[x]}</div>`).join("")}</div>
+    ${ui.groepen.map((g) => renderLijstGroep(g, k)).join("")}
+    ${magSectie ? renderNieuweSectie("rij") : ""}
+  </div>${geenTaken ? renderLeeg() : ""}`;
+}
+
+function sectieKopTitel(g) {
+  if (g.sectie && ui.hernoem?.soort === "sectie" && ui.hernoem.id === g.sectie.id) {
+    return `<input class="sectie-invoer" data-fk="hernoem" data-hernoem value="${esc(ui.hernoem.tekst)}" aria-label="Naam van de sectie">`;
+  }
+  if (g.sectie) return `<h2 class="klikbaar" data-actie="hernoem-sectie" data-id="${esc(g.sectie.id)}" title="Klik om de naam te wijzigen">${esc(g.titel)}</h2>`;
+  if (g.cat) return `<h2 class="klikbaar" data-actie="weergave" data-weergave="cat:${esc(g.cat.id)}">${esc(g.titel)}</h2>`;
+  return `<h2>${esc(g.titel)}</h2>`;
+}
+
+function renderLijstGroep(g, k) {
+  const dicht = !!ui.ingeklapt[g.sleutel];
+  const magNieuw = g.nieuw && g.nieuw.status !== "klaar";
+  return `<section class="groep" data-zone="${esc(g.sleutel)}">
+    <div class="groep-kop">
+      <button class="inklap ${dicht ? "dicht" : ""}" data-actie="inklap" data-sleutel="${esc(g.sleutel)}" aria-label="${dicht ? "Uitklappen" : "Inklappen"}">${IC.omlaag}</button>
+      ${g.kleur ? `<span class="groep-stip" style="background:${g.kleur}"></span>` : ""}
+      ${sectieKopTitel(g)}
+      <span class="groep-telling">${g.taken.length || ""}</span>
+      <span class="groep-acties">
+        ${magNieuw ? `<button class="icoonknop klein" data-actie="snel" data-sleutel="${esc(g.sleutel)}" title="Taak toevoegen" aria-label="Taak toevoegen">${IC.plus}</button>` : ""}
+        ${g.sectie ? `<button class="icoonknop klein" data-pop="sectie-menu" data-id="${esc(g.sectie.id)}" aria-label="Opties voor sectie">${IC.puntjes}</button>` : ""}
+      </span>
+    </div>
+    ${dicht ? "" : `<div class="groep-rijen">
+      ${g.taken.map((t) => renderRij(t, k)).join("")}
+      ${magNieuw ? renderSnel(g, "rij") : !g.taken.length ? `<div class="groep-leeg">Geen taken.</div>` : ""}
+    </div>`}
+  </section>`;
+}
+
+function statusPill(t) { return `<span class="pill status-${t.status}">${STATUS[t.status]}</span>`; }
+function prioPill(t) { return t.prioriteit ? `<span class="pill prio-${t.prioriteit}">${PRIO[t.prioriteit]}</span>` : ""; }
+function catPill(t) {
+  const c = catVan(effCat(t));
+  if (!c) return "";
+  const s = sectieVan(effSectie(t));
+  return `<span class="cat-pill"><span class="groep-stip" style="background:${veiligeKleur(c.kleur)}"></span><span class="cat-pill-naam">${esc(c.naam)}${s ? `<span class="zacht"> · ${esc(s.naam)}</span>` : ""}</span></span>`;
+}
+
+function vinkKnop(t, klein = false) {
+  const klaar = t.status === "klaar";
+  return `<button class="vink ${klaar ? "aan" : ""} ${klein ? "klein" : ""}" data-actie="vink" data-id="${esc(t.id)}" aria-label="${klaar ? "Weer openzetten" : "Afvinken"}" title="${klaar ? "Weer openzetten" : "Markeer als voltooid"}">${IC.vink}</button>`;
+}
+
+function kenmerken(t) {
+  const k = [];
+  if (t.subtaken.length) k.push(`<span class="kenmerk" title="Subtaken">${t.subtaken.filter((s) => s.klaar).length}/${t.subtaken.length}${IC.subtaak}</span>`);
+  if (t.reacties.length) k.push(`<span class="kenmerk" title="Reacties">${t.reacties.length}${IC.reactie}</span>`);
+  if (t.notitie) k.push(`<span class="kenmerk" title="Heeft een beschrijving">${IC.notitie}</span>`);
+  return k.join("");
+}
+
+function renderCel(t, kolom) {
+  const id = esc(t.id);
+  switch (kolom) {
+    case "naam":
+      return `<div class="cel cel-naam"><span class="greep" aria-hidden="true">${IC.greep}</span>${vinkKnop(t)}
+        <span class="rij-titel">${esc(t.titel)}</span><span class="kenmerken">${kenmerken(t)}</span>
+        <span class="rij-mobiel">${deadlineHtml(t)}</span>
+        ${claudeKnop(t)}<button class="details-knop" data-actie="open" data-id="${id}">Details ${IC.pijl}</button></div>`;
+    case "toegewezen":
+      return `<div class="cel cel-knop" data-pop="toegewezen" data-id="${id}">${t.toegewezen ? `${avatar(t.toegewezen)}<span class="cel-tekst">${esc(wieNaam(t.toegewezen))}</span>` : `<span class="cel-leeg">${avatar(null)}</span>`}</div>`;
+    case "deadline":
+      return `<div class="cel cel-knop" data-pop="deadline" data-id="${id}">${t.deadline ? deadlineHtml(t) : `<span class="cel-leeg">${IC.kalender}</span>`}</div>`;
+    case "prio":
+      return `<div class="cel cel-knop" data-pop="prio" data-id="${id}">${prioPill(t) || `<span class="cel-leeg">—</span>`}</div>`;
+    case "status":
+      return `<div class="cel cel-knop" data-pop="status" data-id="${id}">${statusPill(t)}</div>`;
+    case "cat":
+      return `<div class="cel cel-knop" data-pop="categorie" data-id="${id}">${catPill(t) || `<span class="cel-leeg">—</span>`}</div>`;
+  }
+  return "";
+}
+
+function renderRij(t, k) {
+  return `<div class="rij ${t.status === "klaar" ? "klaar" : ""} ${ui.open === t.id ? "geselecteerd" : ""}" data-taak="${esc(t.id)}" draggable="true" tabindex="0" data-actie="open" data-id="${esc(t.id)}">
+    ${k.map((x) => renderCel(t, x)).join("")}</div>`;
+}
+
+function renderSnel(g, soort) {
+  const sleutel = esc(g.sleutel);
+  if (ui.snel === g.sleutel) {
+    return `<div class="snel snel-${soort}"><span class="vink nep">${IC.vink}</span>
+      <input data-fk="snel:${sleutel}" data-snel="${sleutel}" value="${esc(ui.snelTekst[g.sleutel] || "")}" placeholder="Naam van de taak, Enter om toe te voegen" aria-label="Naam van de nieuwe taak" autocomplete="off"></div>`;
+  }
+  return `<button class="snel-knop snel-knop-${soort}" data-actie="snel" data-sleutel="${sleutel}">${IC.plus} Taak toevoegen…</button>`;
+}
+
+function renderNieuweSectie(soort) {
+  if (ui.nieuweSectie) {
+    return `<div class="nieuwe-sectie nieuwe-sectie-${soort}"><input data-fk="nieuwe-sectie" id="nieuweSectie" value="${esc(ui.nieuweSectie.tekst)}" placeholder="Naam van de sectie, Enter om toe te voegen" autocomplete="off" aria-label="Naam van de nieuwe sectie"></div>`;
+  }
+  return `<button class="sectie-toevoegen sectie-toevoegen-${soort}" data-actie="nieuwe-sectie">${IC.plus} Sectie toevoegen</button>`;
+}
+
+function renderLeeg() {
+  return `<div class="leeg-staat">
+    <div class="leeg-icoon">${IC.rondje}</div>
+    <h2>Begin met je eerste taak</h2>
+    <p>Klik op <b>Taak toevoegen</b> of druk op <kbd>n</kbd>. Maak in de zijbalk categorieën aan om je werk te ordenen, en verdeel ze in secties.</p>
+  </div>`;
+}
+
+/* ---------- Bord ---------- */
+function renderBord() {
+  return `<div class="bord">${ui.groepen.map(renderKolom).join("")}
+    ${isCatWeergave() ? `<div class="kolom kolom-nieuw">${renderNieuweSectie("kolom")}</div>` : ""}</div>`;
+}
+
+function renderKaart(t) {
+  const metCat = ui.weergave === "claude" || (ui.weergave === "mijn" && ui.groep === "deadline");
+  const onder = [
+    t.toegewezen ? avatar(t.toegewezen) : "",
+    deadlineHtml(t),
+    prioPill(t),
+    t.status === "bezig" ? statusPill(t) : "",
+    metCat ? catPill(t) : "",
+    kenmerken(t),
+  ].filter(Boolean).join("");
+  return `<div class="kaart ${t.status === "klaar" ? "klaar" : ""} ${ui.open === t.id ? "geselecteerd" : ""}" data-taak="${esc(t.id)}" draggable="true" tabindex="0" data-actie="open" data-id="${esc(t.id)}">
+    <div class="kaart-boven">${vinkKnop(t)}<span class="kaart-titel">${esc(t.titel)}</span>${claudeKnop(t)}</div>
+    ${onder ? `<div class="kaart-onder">${onder}</div>` : ""}
+  </div>`;
+}
+
+function renderKolom(g) {
+  const magNieuw = g.nieuw && g.nieuw.status !== "klaar";
+  return `<section class="kolom" data-zone="${esc(g.sleutel)}">
+    <div class="kolom-kop">
+      ${g.kleur ? `<span class="groep-stip" style="background:${g.kleur}"></span>` : ""}
+      ${sectieKopTitel(g)}<span class="groep-telling">${g.taken.length || ""}</span>
+      <span class="groep-acties">
+        ${magNieuw ? `<button class="icoonknop klein" data-actie="snel" data-sleutel="${esc(g.sleutel)}" aria-label="Taak toevoegen">${IC.plus}</button>` : ""}
+        ${g.sectie ? `<button class="icoonknop klein" data-pop="sectie-menu" data-id="${esc(g.sectie.id)}" aria-label="Opties voor sectie">${IC.puntjes}</button>` : ""}
+      </span>
+    </div>
+    <div class="kolom-kaarten">
+      ${g.taken.map(renderKaart).join("")}
+      ${magNieuw ? renderSnel(g, "kaart") : ""}
+    </div>
+  </section>`;
+}
+
+/* ---------- Kalender ---------- */
+function maandTitel(maand) { const [j, m] = maand.split("-").map(Number); return `${MAANDEN_VOL[m - 1]} ${j}`; }
+function maandPlus(maand, n) { const [j, m] = maand.split("-").map(Number); const d = new Date(j, m - 1 + n, 1); return `${d.getFullYear()}-${twee(d.getMonth() + 1)}`; }
+
+function renderKalender() {
+  const v = isoDag();
+  return `<div class="kalender">
+    <div class="kal-kop">
+      <button class="knop licht" data-actie="kal-vandaag">Vandaag</button>
+      <button class="icoonknop" data-actie="kal-maand" data-delta="-1" aria-label="Vorige maand">${IC.links}</button>
+      <button class="icoonknop" data-actie="kal-maand" data-delta="1" aria-label="Volgende maand">${IC.pijl}</button>
+      <h2>${maandTitel(ui.kalMaand)}</h2>
+    </div>
+    <div class="kal-raster">
+      ${["ma", "di", "wo", "do", "vr", "za", "zo"].map((d) => `<div class="kal-weekdag">${d}</div>`).join("")}
+      ${ui.groepen.map((g) => {
+        const d = datumUitIso(g.dag);
+        const buiten = g.dag.slice(0, 7) !== ui.kalMaand;
+        return `<div class="kal-dag ${buiten ? "buiten" : ""} ${g.dag === v ? "vandaag" : ""} ${d.getDay() % 6 === 0 ? "weekend" : ""}" data-zone="${esc(g.sleutel)}">
+          <div class="kal-dag-kop"><span class="kal-nummer">${d.getDate() === 1 ? `${d.getDate()} ${MAANDEN[d.getMonth()]}` : d.getDate()}</span>
+            <button class="icoonknop klein kal-plus" data-actie="snel" data-sleutel="${esc(g.sleutel)}" aria-label="Taak toevoegen op ${d.getDate()} ${MAANDEN[d.getMonth()]}">${IC.plus}</button></div>
+          ${g.taken.map((t) => {
+            const c = catVan(effCat(t));
+            return `<div class="kal-taak ${t.status === "klaar" ? "klaar" : ""} ${ui.open === t.id ? "geselecteerd" : ""}" style="--kleur:${c ? veiligeKleur(c.kleur) : "var(--rand-sterk)"}"
+              data-taak="${esc(t.id)}" draggable="true" tabindex="0" data-actie="open" data-id="${esc(t.id)}">${vinkKnop(t, true)}<span>${esc(t.titel)}</span></div>`;
+          }).join("")}
+          ${ui.snel === g.sleutel ? renderSnel(g, "kal") : ""}
+        </div>`;
+      }).join("")}
+    </div>
+  </div>`;
+}
+
+/* ---------- Start ---------- */
+function renderStart() {
+  const taken = actieveTaken(doc);
+  const open = taken.filter((t) => t.status !== "klaar");
+  const v = isoDag();
+  const nuDatum = new Date();
+  const uur = nuDatum.getHours();
+  const groet = uur < 6 ? "Goedenacht" : uur < 12 ? "Goedemorgen" : uur < 18 ? "Goedemiddag" : "Goedenavond";
+  const maandag = plusDagen(v, -((nuDatum.getDay() + 6) % 7));
+  const dezeWeek = taken.filter((t) => t.status === "klaar" && t.afgerond && isoDag(new Date(t.afgerond)) >= maandag).length;
+  const laat = open.filter((t) => t.deadline && t.deadline < v);
+  const bezig = open.filter((t) => t.status === "bezig");
+
+  let lijst;
+  if (ui.startTab === "laat") lijst = laat.sort((a, b) => a.deadline.localeCompare(b.deadline));
+  else if (ui.startTab === "afgerond") lijst = taken.filter((t) => t.status === "klaar").sort((a, b) => (b.afgerond || "").localeCompare(a.afgerond || ""));
+  else lijst = taken.filter((t) => t.status !== "klaar" || ui.netAfgerond.has(t.id)).sort((a, b) => werkvolgorde(a, b, v));
+  const meer = lijst.length > 10;
+  lijst = lijst.slice(0, 10);
+  const tab = (w, l) => `<button class="widget-tab ${ui.startTab === w ? "aan" : ""}" data-actie="start-tab" data-waarde="${w}">${l}</button>`;
+  const startGroep = ui.groepen[0];
+
+  const cats = actieveCategorieen(doc);
+  const claudeTaken = open.filter((t) => t.toegewezen === CLAUDE).sort((a, b) => (b.status === "bezig") - (a.status === "bezig") || werkvolgorde(a, b, v));
+
+  const widgetRij = (t, extra = "") => `<div class="widget-rij ${t.status === "klaar" ? "klaar" : ""}" data-actie="open" data-id="${esc(t.id)}" tabindex="0">
+      ${vinkKnop(t)}<span class="rij-titel">${esc(t.titel)}</span>${extra}${catPill(t)}${deadlineHtml(t)}</div>`;
+
+  return `<div class="start">
+    <div class="start-datum">${DAGEN[nuDatum.getDay()].replace(/^./, (c) => c.toUpperCase())} ${nuDatum.getDate()} ${MAANDEN_VOL[nuDatum.getMonth()]}</div>
+    <h1 class="start-groet">${groet}${mijnNaam() ? ", " + esc(mijnNaam().split(/\s+/)[0]) : ""}</h1>
+    <div class="start-stats">
+      <span>${IC.vink} <b>${dezeWeek}</b> ${dezeWeek === 1 ? "taak" : "taken"} afgerond deze week</span>
+      <span>${IC.rondje} <b>${open.length}</b> openstaand</span>
+      ${bezig.length ? `<span>${IC.claude} <b>${bezig.length}</b> bezig</span>` : ""}
+      ${laat.length ? `<span class="rood-tekst">${IC.kalender} <b>${laat.length}</b> te laat</span>` : ""}
+    </div>
+    <div class="start-raster">
+      <section class="widget">
+        <div class="widget-kop">${avatar("ik", true)}<h2 class="klikbaar" data-actie="weergave" data-weergave="mijn">Mijn taken</h2></div>
+        <div class="widget-tabs">${tab("binnenkort", "Binnenkort")}${tab("laat", `Te laat${laat.length ? ` (${laat.length})` : ""}`)}${tab("afgerond", "Afgerond")}</div>
+        <div class="widget-lijst">
+          ${ui.startTab !== "afgerond" ? renderSnel(startGroep, "widget") : ""}
+          ${lijst.map((t) => widgetRij(t)).join("") || `<div class="widget-leeg">${ui.startTab === "laat" ? "Niets te laat. Mooi zo!" : ui.startTab === "afgerond" ? "Nog niets afgerond." : "Geen openstaande taken."}</div>`}
+          ${meer ? `<button class="widget-meer" data-actie="weergave" data-weergave="mijn">Alle taken bekijken ${IC.pijl}</button>` : ""}
+        </div>
+      </section>
+      <section class="widget">
+        <div class="widget-kop"><h2>Categorieën</h2></div>
+        <div class="tegels">
+          <button class="tegel tegel-nieuw" data-actie="nieuwe-cat"><span class="cat-icoon groot leeg">${IC.plus}</span><span>Categorie maken</span></button>
+          ${cats.map((c) => {
+            const n = open.filter((t) => effCat(t) === c.id).length;
+            return `<button class="tegel" data-actie="weergave" data-weergave="cat:${esc(c.id)}">${catIcoon(c, true)}<span class="tegel-tekst"><span class="tegel-naam">${esc(c.naam)}</span><span class="zacht">${n} ${n === 1 ? "open taak" : "open taken"}</span></span></button>`;
+          }).join("")}
+        </div>
+      </section>
+      <section class="widget breed">
+        <div class="widget-kop"><span class="kop-icoon claude klein">${IC.claude}</span><h2 class="klikbaar" data-actie="weergave" data-weergave="claude">Toegewezen aan Claude</h2>
+          <span class="koppeling-label koppeling-${koppeling.status}"><span class="stip"></span>${koppeling.status === "verbonden" ? "gekoppeld" : "niet gekoppeld"}</span></div>
+        <div class="widget-lijst">
+          ${claudeTaken.map((t) => widgetRij(t, statusPill(t))).join("")
+            || `<div class="widget-leeg">Wijs een taak toe aan Claude (kolom <i>Toegewezen</i>) en vraag in Claude Code: <i>“pak mijn DoDay-taken op”</i>.</div>`}
+        </div>
+      </section>
+    </div>
+  </div>`;
+}
+
+/* ---------- Detailpaneel ---------- */
+function renderPaneel(alleenDelen = false) {
+  const el = $("#paneel");
+  const t = ui.open && taakVan(ui.open);
+  if (!t) { el.innerHTML = ""; el.dataset.id = ""; ui.open = null; return; }
+  if (alleenDelen && el.dataset.id === t.id && el.contains(document.activeElement)) {
+    // Er wordt in het paneel getypt: alleen de delen bijwerken waar de focus niet in zit.
+    for (const [sel, html] of [["#pKop", paneelKop(t)], ["#pBanner", paneelBanner(t)], ["#pVelden", paneelVelden(t)], ["#pSub", paneelSubtaken(t)], ["#pAct", paneelActiviteit(t)]]) {
+      const deel = $(sel, el);
+      if (deel && !deel.contains(document.activeElement)) deel.innerHTML = html;
+    }
+    for (const veld of ["titel", "notitie"]) {
+      const invoer = $(`[data-veld="${veld}"]`, el);
+      if (!invoer) continue;
+      const b = ui.basis[veld];
+      const eigenWijziging = invoer === document.activeElement && (tekstTimers[veld] || (b && invoer.value !== b.waarde));
+      if (!eigenWijziging && invoer.value !== t[veld]) { invoer.value = t[veld]; ui.basis[veld] = { id: t.id, waarde: t[veld] }; pasHoogteAan(invoer); }
+    }
+    return;
+  }
+  el.dataset.id = t.id;
+  el.innerHTML = `
+    <div class="paneel-kop" id="pKop">${paneelKop(t)}</div>
+    <div class="paneel-scroll">
+      <div id="pBanner">${paneelBanner(t)}</div>
+      <textarea class="paneel-titel" data-auto data-fk="p-titel" data-veld="titel" rows="1" aria-label="Titel">${esc(t.titel)}</textarea>
+      <div class="velden" id="pVelden">${paneelVelden(t)}</div>
+      <div class="veld-kop">Beschrijving</div>
+      <textarea class="paneel-notitie" data-auto data-fk="p-notitie" data-veld="notitie" rows="3" placeholder="Waar gaat deze taak over?">${esc(t.notitie)}</textarea>
+      <div id="pSub">${paneelSubtaken(t)}</div>
+      <div class="activiteit" id="pAct">${paneelActiviteit(t)}</div>
+    </div>
+    <div class="reactie-vak">
+      ${avatar("ik")}
+      <div class="reactie-invoer">
+        <textarea data-auto data-fk="reactie" id="reactieInvoer" rows="1" placeholder="Stel een vraag of plaats een update…" aria-label="Reactie">${esc(ui.reactieTekst)}</textarea>
+        <button class="knop primair klein" data-actie="plaats-reactie">Reageren</button>
+      </div>
+    </div>`;
+  ui.basis = { titel: { id: t.id, waarde: t.titel }, notitie: { id: t.id, waarde: t.notitie } };
+}
+
+function paneelKop(t) {
+  const klaar = t.status === "klaar";
+  return `<button class="knop knop-klaar ${klaar ? "aan" : ""}" data-actie="vink" data-id="${esc(t.id)}">${IC.vink} ${klaar ? "Voltooid" : "Markeer als voltooid"}</button>
+    <span class="vul"></span>
+    <button class="knop licht klein claude-kopie-knop" data-actie="claude-kopie" data-id="${esc(t.id)}" title="Kopieert titel, details en id; plak in Claude of sleep de taak naar Claude (c)">${IC.claude} Kopieer voor Claude</button>
+    <button class="icoonknop" data-actie="verwijder-taak" data-id="${esc(t.id)}" title="Taak verwijderen" aria-label="Taak verwijderen">${IC.prullenbak}</button>
+    <button class="icoonknop" data-actie="sluit-paneel" title="Sluiten (Esc)" aria-label="Paneel sluiten">${IC.dicht}</button>`;
+}
+
+function paneelBanner(t) {
+  if (t.status === "klaar") return `<div class="banner banner-klaar">${IC.vink} Deze taak is voltooid${t.afgerond ? ` op ${tijdstip(t.afgerond)}` : ""}.</div>`;
+  if (t.status === "bezig" && t.toegewezen === CLAUDE) return `<div class="banner banner-claude">${IC.claude} Claude is met deze taak bezig.</div>`;
+  return "";
+}
+
+function paneelVelden(t) {
+  const id = esc(t.id);
+  const c = catVan(effCat(t));
+  const s = sectieVan(effSectie(t));
+  return `
+    <div class="veld-label">Toegewezen aan</div>
+    <div><button class="veld-knop" data-pop="toegewezen" data-id="${id}">${avatar(t.toegewezen)}<span>${t.toegewezen ? esc(wieNaam(t.toegewezen)) : '<span class="zacht">Niemand</span>'}</span></button></div>
+    <div class="veld-label">Deadline</div>
+    <div><button class="veld-knop" data-pop="deadline" data-id="${id}">${t.deadline ? `<span class="veld-icoon ${deadlineKlasse(t)}">${IC.kalender}</span>${deadlineHtml(t)}<span class="zacht">${datumUitIso(t.deadline).toLocaleDateString("nl-NL", { day: "numeric", month: "long", year: "numeric" })}</span>` : `<span class="veld-icoon">${IC.kalender}</span><span class="zacht">Geen deadline</span>`}</button></div>
+    <div class="veld-label">Categorie</div>
+    <div class="veld-groep">
+      <button class="veld-knop" data-pop="categorie" data-id="${id}">${c ? `${catIcoon(c)}<span>${esc(c.naam)}</span>` : '<span class="zacht">Zonder categorie</span>'}</button>
+      ${c ? `<button class="veld-knop" data-pop="sectie" data-id="${id}"><span class="${s ? "" : "zacht"}">${s ? esc(s.naam) : "Geen sectie"}</span>${IC.omlaag}</button>` : ""}
+    </div>
+    <div class="veld-label">Prioriteit</div>
+    <div><button class="veld-knop" data-pop="prio" data-id="${id}">${prioPill(t) || '<span class="zacht">Geen</span>'}</button></div>
+    <div class="veld-label">Status</div>
+    <div><button class="veld-knop" data-pop="status" data-id="${id}">${statusPill(t)}</button></div>`;
+}
+
+function paneelSubtaken(t) {
+  const klaar = t.subtaken.filter((s) => s.klaar).length;
+  return `<div class="veld-kop">Subtaken ${t.subtaken.length ? `<span class="zacht">${klaar} van ${t.subtaken.length}</span>` : ""}</div>
+    ${t.subtaken.length ? `<div class="voortgang"><span style="width:${Math.round((klaar / t.subtaken.length) * 100)}%"></span></div>` : ""}
+    <div class="subtaken">
+      ${t.subtaken.map((s) => `<div class="subtaak ${s.klaar ? "klaar" : ""}">
+        <button class="vink klein ${s.klaar ? "aan" : ""}" data-actie="sub-vink" data-sub="${esc(s.id)}" aria-label="${s.klaar ? "Weer openzetten" : "Afvinken"}">${IC.vink}</button>
+        <input data-sub-titel="${esc(s.id)}" data-fk="sub:${esc(s.id)}" value="${esc(s.titel)}" aria-label="Subtaak">
+        <button class="icoonknop klein" data-actie="sub-weg" data-sub="${esc(s.id)}" aria-label="Subtaak verwijderen">${IC.kruis}</button>
+      </div>`).join("")}
+      <div class="subtaak nieuw">${IC.plus}<input data-fk="sub-nieuw" id="subNieuw" placeholder="Subtaak toevoegen" aria-label="Nieuwe subtaak" autocomplete="off"></div>
+    </div>`;
+}
+
+function paneelActiviteit(t) {
+  const isIk = (a) => a === "ik" || a === "Ik";
+  const items = [
+    { tijd: t.aangemaakt, html: `<div class="act-systeem">${IC.plus} Taak aangemaakt · <span title="${tijdstip(t.aangemaakt)}">${relatief(t.aangemaakt)}</span></div>` },
+    ...t.reacties.map((r) => ({
+      tijd: r.tijd,
+      html: `<div class="act-reactie ${r.auteur === CLAUDE ? "van-claude" : ""}">${avatar(isIk(r.auteur) ? "ik" : r.auteur)}
+        <div class="act-inhoud"><div class="act-kop"><b>${esc(isIk(r.auteur) ? wieNaam("ik") : r.auteur)}</b> <span class="zacht" title="${tijdstip(r.tijd)}">${relatief(r.tijd)}</span></div>
+        <div class="act-tekst">${linkify(esc(r.tekst)).replace(/\n/g, "<br>")}</div></div></div>`,
+    })),
+  ];
+  if (t.status === "klaar" && t.afgerond) items.push({ tijd: t.afgerond, html: `<div class="act-systeem groen">${IC.vink} Voltooid · <span title="${tijdstip(t.afgerond)}">${relatief(t.afgerond)}</span></div>` });
+  items.sort((a, b) => a.tijd.localeCompare(b.tijd));
+  return `<div class="veld-kop">Activiteit</div>${items.map((i) => i.html).join("")}`;
+}
+
+/* ---------- Uitklappers (popovers) ---------- */
+function openPop(soort, anker, id) {
+  const r = anker.getBoundingClientRect();
+  const t = id && taakVan(id);
+  ui.pop = { soort, id, x: r.left, y: r.bottom + 4, b: r.width, boven: r.top, maand: (t?.deadline || isoDag()).slice(0, 7) };
+  renderPop();
+  $("#laag .pop input")?.focus();
+}
+function sluitPop() { if (!ui.pop) return false; ui.pop = null; renderPop(); return true; }
+
+function popOptie(actie, waarde, inhoud, gekozen) {
+  return `<button class="pop-optie ${gekozen ? "gekozen" : ""}" data-actie="${actie}" data-waarde="${esc(waarde)}">${inhoud}<span class="pop-vink">${gekozen ? IC.vink : ""}</span></button>`;
+}
+
+function renderPop() {
+  const laag = $("#laag");
+  if (!ui.pop) { laag.innerHTML = ""; return; }
+  const p = ui.pop;
+  const t = p.id ? taakVan(p.id) : null;
+  let html = "";
+  switch (p.soort) {
+    case "toegewezen":
+      if (!t) break;
+      html = popOptie("zet-toegewezen", "", `${avatar(null)} Niemand`, !t.toegewezen)
+        + popOptie("zet-toegewezen", "ik", `${avatar("ik")} ${esc(wieNaam("ik"))}`, t.toegewezen === "ik")
+        + popOptie("zet-toegewezen", CLAUDE, `${avatar(CLAUDE)} <span>Claude <span class="zacht">pakt hem op via de koppeling</span></span>`, t.toegewezen === CLAUDE);
+      break;
+    case "prio":
+      if (!t) break;
+      html = popOptie("zet-prio", "", '<span class="zacht">Geen</span>', !t.prioriteit)
+        + ["hoog", "normaal", "laag"].map((w) => popOptie("zet-prio", w, `<span class="pill prio-${w}">${PRIO[w]}</span>`, t.prioriteit === w)).join("");
+      break;
+    case "status":
+      if (!t) break;
+      html = ["open", "bezig", "klaar"].map((w) => popOptie("zet-status", w, `<span class="pill status-${w}">${STATUS[w]}</span>`, t.status === w)).join("");
+      break;
+    case "categorie":
+      if (!t) break;
+      html = popOptie("zet-cat", "", '<span class="cat-icoon leeg"></span> Zonder categorie', !effCat(t))
+        + actieveCategorieen(doc).map((c) => popOptie("zet-cat", c.id, `${catIcoon(c)} ${esc(c.naam)}`, effCat(t) === c.id)).join("")
+        + `<div class="pop-scheiding"></div><button class="pop-optie" data-actie="nieuwe-cat" data-voor="${esc(t.id)}">${IC.plus} Nieuwe categorie…</button>`;
+      break;
+    case "sectie":
+      if (!t || !effCat(t)) break;
+      html = popOptie("zet-sectie", "", '<span class="zacht">Geen sectie</span>', !effSectie(t))
+        + actieveSecties(doc, effCat(t)).map((s) => popOptie("zet-sectie", s.id, esc(s.naam), effSectie(t) === s.id)).join("")
+        + `<div class="pop-scheiding"></div><div class="pop-invoer">${IC.plus}<input id="popNieuweSectie" data-fk="pop-sectie" placeholder="Nieuwe sectie, Enter" autocomplete="off"></div>`;
+      break;
+    case "deadline":
+      if (!t) break;
+      html = datumKiezer(t);
+      break;
+    case "cat-menu": {
+      const c = catVan(p.id);
+      if (!c) break;
+      html = `<button class="pop-optie" data-actie="hernoem-cat" data-id="${esc(c.id)}" data-plek="${isCatWeergave() && huidigeCatId() === c.id ? "kop" : "zijbalk"}">Naam wijzigen</button>
+        <div class="pop-label">Kleur</div>
+        <div class="kleurkiezer">${KLEUREN.map((k) => `<button class="kleur ${k === c.kleur ? "aan" : ""}" style="background:${k}" data-actie="cat-kleur" data-id="${esc(c.id)}" data-kleur="${k}" aria-label="Kleur ${k}"></button>`).join("")}</div>
+        <div class="pop-scheiding"></div>
+        <button class="pop-optie gevaar" data-actie="cat-weg" data-id="${esc(c.id)}">Categorie verwijderen…</button>`;
+      break;
+    }
+    case "sectie-menu": {
+      const s = sectieVan(p.id);
+      if (!s) break;
+      const bord = ui.layout === "bord";
+      html = `<button class="pop-optie" data-actie="hernoem-sectie" data-id="${esc(s.id)}">Naam wijzigen</button>
+        <button class="pop-optie" data-actie="sectie-schuif" data-id="${esc(s.id)}" data-delta="-1">${bord ? "Naar links" : "Omhoog"}</button>
+        <button class="pop-optie" data-actie="sectie-schuif" data-id="${esc(s.id)}" data-delta="1">${bord ? "Naar rechts" : "Omlaag"}</button>
+        <div class="pop-scheiding"></div>
+        <button class="pop-optie gevaar" data-actie="sectie-weg" data-id="${esc(s.id)}">Sectie verwijderen…</button>`;
+      break;
+    }
+    case "nieuw":
+      html = `<button class="pop-optie" data-actie="nieuwe-taak">${IC.rondje} Taak</button>
+        <button class="pop-optie" data-actie="nieuwe-cat">${IC.lijst} Categorie</button>
+        ${isCatWeergave() ? `<button class="pop-optie" data-actie="nieuwe-sectie">${IC.groep} Sectie in deze categorie</button>` : ""}`;
+      break;
+    case "toevoegen":
+      html = `<button class="pop-optie" data-actie="nieuwe-sectie">${IC.groep} Sectie toevoegen</button>`;
+      break;
+    case "filter":
+      html = Object.entries(FILTER).map(([w, l]) => popOptie("zet-filter", w, l, ui.filter === w)).join("");
+      break;
+    case "sorteer":
+      html = Object.entries(SORTEER).map(([w, l]) => popOptie("zet-sorteer", w, l, ui.sorteer === w)).join("");
+      break;
+    case "groep":
+      html = popOptie("zet-groep", "categorie", "Categorie", ui.groep === "categorie") + popOptie("zet-groep", "deadline", "Deadline", ui.groep === "deadline");
+      break;
+    case "menu": {
+      const modus = localStorage.getItem(LS.kleurmodus) || "auto";
+      const b = ls.get(LS.backup, null);
+      html = `<div class="pop-label">Jouw naam</div>
+        <div class="pop-invoer">${avatar("ik")}<input id="instNaam" data-fk="inst-naam" value="${esc(mijnNaam())}" placeholder="Bijv. Ruben" autocomplete="off" aria-label="Jouw naam"></div>
+        <div class="pop-label">Gegevens</div>
+        <button class="pop-optie" data-actie="backup"><span>Back-up downloaden<br><span class="zacht">${b ? "laatste: " + tijdstip(b.datum) : "nog nooit gemaakt"}</span></span></button>
+        <button class="pop-optie" data-actie="backup-terug">Back-up terugzetten…</button>
+        <button class="pop-optie" data-actie="koppeling">Koppeling met Claude…</button>
+        <div class="pop-label">Weergave</div>
+        <div class="segment">${[["auto", "Automatisch"], ["licht", "Licht"], ["donker", "Donker"]].map(([w, l]) => `<button class="${modus === w ? "aan" : ""}" data-actie="kleurmodus" data-waarde="${w}">${l}</button>`).join("")}</div>
+        ${achtergrondKiezer()}
+        <div class="pop-scheiding"></div>
+        <button class="pop-optie" data-actie="hulp">Uitleg en sneltoetsen</button>
+        <div class="pop-versie">DoDay ${APP_VERSIE}</div>`;
+      break;
+    }
+  }
+  if (!html) { ui.pop = null; laag.innerHTML = ""; return; }
+  const actief = document.activeElement;
+  const fk = laag.contains(actief) ? actief.dataset.fk : null;
+  laag.innerHTML = `<div class="pop pop-${p.soort}" role="menu">${html}</div>`;
+  // Binnen het scherm houden: rechts uitlijnen als hij anders buiten beeld valt, of boven het anker zetten.
+  const el = $(".pop", laag);
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let x = p.x, y = p.y;
+  if (x + w > innerWidth - 8) x = Math.max(8, p.x + p.b - w);
+  if (y + h > innerHeight - 8) y = Math.max(8, p.boven - h - 4);
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  if (fk) laag.querySelector(`[data-fk="${CSS.escape(fk)}"]`)?.focus();
+}
+
+function datumKiezer(t) {
+  const v = isoDag();
+  const maand = ui.pop.maand;
+  return `<div class="dk-invoer"><input id="popDatum" data-fk="pop-datum" placeholder="Typ: morgen, vr, 14-1, +3" autocomplete="off" aria-label="Deadline typen"></div>
+    <div class="dk-snel">
+      <button data-actie="zet-deadline" data-waarde="${v}">Vandaag</button>
+      <button data-actie="zet-deadline" data-waarde="${plusDagen(v, 1)}">Morgen</button>
+      <button data-actie="zet-deadline" data-waarde="${leesDatum("ma", v)}">Maandag</button>
+      <button data-actie="zet-deadline" data-waarde="${plusDagen(v, 7)}">Over een week</button>
+    </div>
+    <div class="dk-kop">
+      <button class="icoonknop klein" data-actie="pop-maand" data-delta="-1" aria-label="Vorige maand">${IC.links}</button>
+      <span>${maandTitel(maand)}</span>
+      <button class="icoonknop klein" data-actie="pop-maand" data-delta="1" aria-label="Volgende maand">${IC.pijl}</button>
+    </div>
+    <div class="dk-raster">
+      ${["ma", "di", "wo", "do", "vr", "za", "zo"].map((d) => `<span class="dk-wd">${d}</span>`).join("")}
+      ${kalenderDagen(maand).map((d) => `<button class="dk-dag ${d.slice(0, 7) !== maand ? "buiten" : ""} ${d === v ? "vandaag" : ""} ${d === t.deadline ? "gekozen" : ""}" data-actie="zet-deadline" data-waarde="${d}">${Number(d.slice(8))}</button>`).join("")}
+    </div>
+    ${t.deadline ? `<div class="pop-scheiding"></div><button class="pop-optie" data-actie="zet-deadline" data-waarde="">Deadline wissen</button>` : ""}`;
+}
+
+/* ================= Toasts en dialogen ================= */
+function toast(tekst, actie) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerHTML = `<span>${esc(tekst)}</span>${actie ? `<button>${esc(actie.label)}</button>` : ""}`;
+  $("#toasts").append(el);
+  const weg = () => { el.classList.add("weg"); setTimeout(() => el.remove(), 200); };
+  if (actie) el.querySelector("button").addEventListener("click", () => { actie.doe(); weg(); });
+  setTimeout(weg, actie ? 6500 : 3500);
+}
+
+function dialoog({ titel, tekst, knoppen, breed = false, opMount }) {
+  const d = $("#dialoog");
+  d.className = breed ? "breed" : "";
+  d.innerHTML = `<form method="dialog">
+    <h2>${esc(titel)}</h2><div class="dialoog-tekst">${tekst}</div>
+    <div class="dialoog-knoppen">${knoppen.map((k, i) => `<button class="knop ${k.soort || ""}" value="${i}">${esc(k.label)}</button>`).join("")}</div>
+  </form>`;
+  // Enter in een invoerveld = de hoofdknop (niet de eerste knop, zoals de browser zou doen).
+  const hoofd = Math.max(0, knoppen.findIndex((k) => k.soort === "primair"));
+  d.querySelectorAll("input:not([type=checkbox])").forEach((i) => i.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); d.close(String(hoofd)); }
+  }));
+  opMount?.(d);
+  d.returnValue = "";
+  return new Promise((ok) => {
+    d.addEventListener("close", () => {
+      const i = d.returnValue === "" ? NaN : Number(d.returnValue); // Esc geeft "" (= annuleren)
+      ok(Number.isInteger(i) && knoppen[i] ? knoppen[i].waarde : null);
+    }, { once: true });
+    d.showModal();
+  });
+}
+
+/* ================= Acties ================= */
+function vinkAf(id) {
+  const t = taakVan(id);
+  if (!t) return;
+  const voor = structuredClone(t);
+  if (t.status === "klaar") {
+    ui.netAfgerond.delete(id);
+    wijzigTaak(id, { status: "open" });
+  } else {
+    ui.netAfgerond.set(id, t.status);
+    wijzigTaak(id, { status: "klaar" });
+    document.querySelectorAll(`[data-taak="${CSS.escape(id)}"]`).forEach((el) => el.classList.add("net-klaar"));
+    toast(`“${voor.titel}” voltooid`, { label: "Ongedaan maken", doe: () => herstel(voor) });
+  }
+}
+
+function herstel(voor) {
+  ui.netAfgerond.delete(voor.id);
+  wijzig(() => {
+    const i = doc.taken.findIndex((t) => t.id === voor.id);
+    const huidig = i >= 0 ? doc.taken[i] : null;
+    // Reacties die intussen zijn geplaatst blijven staan.
+    const terug = { ...voor, reacties: huidig?.reacties ?? voor.reacties, bijgewerkt: nu() };
+    if (i >= 0) doc.taken[i] = terug; else doc.taken.push(terug);
+  });
+}
+
+function verwijderTaak(id) {
+  const t = taakVan(id);
+  if (!t) return;
+  const voor = structuredClone(t);
+  if (ui.open === id) ui.open = null;
+  wijzig(() => verwijderItem(doc.taken, id));
+  toast(`“${voor.titel}” verwijderd`, { label: "Ongedaan maken", doe: () => herstel(voor) });
+}
+
+async function kopieerVoorClaude(id) {
+  const t = taakVan(id);
+  if (!t) return;
+  const tekst = claudeVerwijzing(t);
+  try {
+    await navigator.clipboard.writeText(tekst);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = tekst;
+    ta.style.cssText = "position:fixed;opacity:0";
+    document.body.append(ta);
+    ta.select();
+    const gelukt = document.execCommand("copy");
+    ta.remove();
+    if (!gelukt) { toast("Kopiëren is niet gelukt."); return; }
+  }
+  toast(`Verwijzing naar “${t.titel}” gekopieerd. Plak hem in Claude.`);
+}
+
+/* #taak=<id> in de adresbalk opent die taak (de link staat in de verwijzing voor Claude). */
+function openUitHash() {
+  const m = location.hash.match(/^#taak=([a-zA-Z0-9_-]{1,40})$/);
+  if (!m) return;
+  history.replaceState(null, "", location.pathname + location.search);
+  const t = taakVan(m[1]);
+  if (!t) { toast("Deze taak staat (nog) niet in deze browser."); return; }
+  const c = effCat(t);
+  zetWeergave(c ? "cat:" + c : "mijn");
+  openTaak(t.id);
+  document.querySelector(`[data-taak="${CSS.escape(t.id)}"]`)?.scrollIntoView({ block: "center" });
+}
+
+function openSnel(sleutel) {
+  ui.snel = sleutel;
+  if (ui.ingeklapt[sleutel]) { delete ui.ingeklapt[sleutel]; ls.set(LS.ingeklapt, ui.ingeklapt); }
+  render({ paneel: false });
+  const invoer = document.querySelector(`[data-snel="${CSS.escape(sleutel)}"]`);
+  invoer?.focus();
+  invoer?.scrollIntoView({ block: "nearest" });
+}
+
+function nieuweTaakKnop() {
+  if (ui.zoek.trim()) { ui.zoek = ""; $("#zoek").value = ""; render({ paneel: false }); }
+  if (ui.layout === "kalender" && ui.weergave !== "start") {
+    const dag = ui.groepen.find((g) => g.dag === isoDag()) || ui.groepen.find((g) => g.dag?.slice(0, 7) === ui.kalMaand);
+    if (dag) return openSnel(dag.sleutel);
+  }
+  const g = ui.groepen.find((x) => x.nieuw && x.nieuw.status !== "klaar");
+  if (g) openSnel(g.sleutel);
+}
+
+function voegSnelToe(sleutel) {
+  const titel = (ui.snelTekst[sleutel] || "").trim();
+  const groep = ui.groepen.find((g) => g.sleutel === sleutel);
+  if (!titel || !groep?.nieuw) return;
+  ui.snelTekst[sleutel] = "";
+  wijzig(() => maakTaak(doc, { ...groep.nieuw, titel }), { paneel: false });
+}
+
+function zetWeergave(w) {
+  ui.weergave = w;
+  ui.zoek = "";
+  const zoek = $("#zoek");
+  if (zoek) zoek.value = "";
+  ui.snel = null;
+  ui.pop = null;
+  ui.hernoem = null;
+  ui.nieuweSectie = null;
+  ui.netAfgerond.clear();
+  ui.zijbalkOpen = false;
+  ls.set(LS.weergave, w);
+  render({ paneel: false });
+  $("#hoofdInhoud").scrollTop = 0;
+}
+
+async function vraagNieuweCategorie() {
+  let kleur = KLEUREN[actieveCategorieen(doc).length % KLEUREN.length];
+  const keuze = await dialoog({
+    titel: "Nieuwe categorie",
+    tekst: `<label class="dialoog-label" for="dlgNaam">Naam</label>
+      <input class="tekstveld" id="dlgNaam" placeholder="Bijv. Werk, Thuis, Verbouwing" autocomplete="off">
+      <div class="dialoog-label">Kleur</div>
+      <div class="kleurkiezer" id="dlgKleuren">${KLEUREN.map((k) => `<button type="button" class="kleur ${k === kleur ? "aan" : ""}" style="background:${k}" data-kleur="${k}" aria-label="Kleur ${k}"></button>`).join("")}</div>`,
+    knoppen: [{ label: "Annuleren", waarde: null }, { label: "Categorie maken", waarde: "ok", soort: "primair" }],
+    opMount: (d) => d.querySelector("#dlgKleuren").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-kleur]");
+      if (!b) return;
+      kleur = b.dataset.kleur;
+      d.querySelectorAll("#dlgKleuren .kleur").forEach((x) => x.classList.toggle("aan", x === b));
+    }),
+  });
+  const naam = $("#dialoog #dlgNaam")?.value.trim();
+  return keuze === "ok" && naam ? { naam, kleur } : null;
+}
+
+async function nieuweCategorie(voorTaakId) {
+  sluitPop();
+  const r = await vraagNieuweCategorie();
+  if (!r) return;
+  const c = wijzig(() => {
+    const cat = maakCategorie(doc, r.naam, r.kleur);
+    if (voorTaakId) { const t = taakVan(voorTaakId); if (t) werkTaakBij(t, { categorieId: cat.id }); }
+    return cat;
+  });
+  if (!voorTaakId) zetWeergave("cat:" + c.id);
+}
+
+async function verwijderCategorie(id) {
+  const c = catVan(id);
+  if (!c) return;
+  sluitPop();
+  const aantal = actieveTaken(doc).filter((t) => effCat(t) === id).length;
+  const keuze = await dialoog({
+    titel: `Categorie “${c.naam}” verwijderen?`,
+    tekst: aantal ? `<p>Er ${aantal === 1 ? "staat 1 taak" : `staan ${aantal} taken`} in deze categorie. Wat moet daarmee gebeuren?</p>` : "<p>Deze categorie is leeg.</p>",
+    knoppen: aantal
+      ? [{ label: "Annuleren", waarde: null }, { label: "Taken ook verwijderen", waarde: "alles", soort: "gevaar" }, { label: "Taken bewaren", waarde: "bewaar", soort: "primair" }]
+      : [{ label: "Annuleren", waarde: null }, { label: "Verwijderen", waarde: "bewaar", soort: "gevaar" }],
+  });
+  if (!keuze) return;
+  // Taken pas binnen wijzig() opzoeken: tijdens de vraag kan er gesynchroniseerd zijn.
+  wijzig(() => {
+    for (const t of actieveTaken(doc).filter((x) => x.categorieId === id)) {
+      if (keuze === "alles") verwijderItem(doc.taken, t.id);
+      else werkTaakBij(t, { categorieId: null });
+    }
+    for (const s of actieveSecties(doc, id)) verwijderItem(doc.secties, s.id);
+    verwijderItem(doc.categorieen, id);
+  });
+  if (ui.weergave === "cat:" + id) zetWeergave("mijn");
+  toast(`Categorie “${c.naam}” verwijderd`);
+}
+
+async function verwijderSectie(id) {
+  const s = sectieVan(id);
+  if (!s) return;
+  sluitPop();
+  const aantal = actieveTaken(doc).filter((t) => effSectie(t) === id).length;
+  const keuze = await dialoog({
+    titel: `Sectie “${s.naam}” verwijderen?`,
+    tekst: aantal ? `<p>Er ${aantal === 1 ? "staat 1 taak" : `staan ${aantal} taken`} in deze sectie.</p>` : "<p>Deze sectie is leeg.</p>",
+    knoppen: aantal
+      ? [{ label: "Annuleren", waarde: null }, { label: "Taken ook verwijderen", waarde: "alles", soort: "gevaar" }, { label: "Taken bewaren", waarde: "bewaar", soort: "primair" }]
+      : [{ label: "Annuleren", waarde: null }, { label: "Verwijderen", waarde: "bewaar", soort: "gevaar" }],
+  });
+  if (!keuze) return;
+  wijzig(() => {
+    for (const t of actieveTaken(doc).filter((x) => x.sectieId === id)) {
+      if (keuze === "alles") verwijderItem(doc.taken, t.id);
+      else werkTaakBij(t, { sectieId: null });
+    }
+    verwijderItem(doc.secties, id);
+  });
+}
+
+function schuifSectie(id, delta) {
+  const s = sectieVan(id);
+  if (!s) return;
+  wijzig(() => {
+    const lijst = actieveSecties(doc, s.categorieId);
+    const i = lijst.findIndex((x) => x.id === id), j = i + delta;
+    if (i < 0 || j < 0 || j >= lijst.length) return;
+    [lijst[i], lijst[j]] = [lijst[j], lijst[i]];
+    lijst.forEach((x, n) => { if (x.volgorde !== n + 1) { x.volgorde = n + 1; x.bijgewerkt = nu(); } });
+  }, { paneel: false });
+}
+
+function rondHernoemAf(opslaan) {
+  const h = ui.hernoem;
+  ui.hernoem = null;
+  if (!h) return;
+  const naam = h.tekst.trim();
+  if (opslaan && naam) {
+    const huidig = h.soort === "cat" ? catVan(h.id) : sectieVan(h.id);
+    if (huidig && huidig.naam !== naam) {
+      wijzig(() => { const x = h.soort === "cat" ? catVan(h.id) : sectieVan(h.id); if (x) { x.naam = naam; x.bijgewerkt = nu(); } }, { paneel: false });
+      return;
+    }
+  }
+  render({ paneel: false });
+}
+
+function startHernoem(soort, id, plek = "zijbalk") {
+  const huidig = soort === "cat" ? catVan(id) : sectieVan(id);
+  if (!huidig) return;
+  ui.pop = null;
+  ui.hernoem = { soort, id, plek, tekst: huidig.naam };
+  if (plek === "zijbalk") ui.zijbalkOpen = true;
+  render({ paneel: false });
+  const i = document.querySelector("[data-hernoem]");
+  i?.focus();
+  i?.select();
+}
+
+function maakNieuweSectie(openHouden) {
+  const naam = ui.nieuweSectie?.tekst.trim();
+  const catId = huidigeCatId();
+  ui.nieuweSectie = openHouden ? { tekst: "" } : null;
+  if (!naam || !catId) { render({ paneel: false }); return; }
+  wijzig(() => maakSectie(doc, catId, naam), { paneel: false });
+}
+
+function plaatsReactie() {
+  const tekst = ui.reactieTekst.trim();
+  const t = ui.open && taakVan(ui.open);
+  if (!tekst || !t) return;
+  ui.reactieTekst = "";
+  const invoer = $("#reactieInvoer");
+  if (invoer) { invoer.value = ""; pasHoogteAan(invoer); }
+  wijzigTaak(t.id, { reacties: [...t.reacties, maakReactie("ik", tekst)] }, { paneel: false });
+  const act = $("#pAct");
+  if (act) act.innerHTML = paneelActiviteit(taakVan(t.id));
+  const scroll = $(".paneel-scroll");
+  if (scroll) scroll.scrollTop = scroll.scrollHeight;
+}
+
+function toonKoppeling() {
+  const st = koppeling.status;
+  const statusTekst = {
+    verbonden: `<span class="ok-tekst">Verbonden.</span> Taken worden gesynchroniseerd met <code>${esc(koppeling.map || "~/.doday")}</code>.`,
+    offline: `<span class="let-op-tekst">Niet bereikbaar.</span> De brug draait niet. Hij start vanzelf zodra je Claude Code opent met de DoDay-MCP, of los met <code>npm run brug</code> in de projectmap.`,
+    uit: "De koppeling staat uit. DoDay werkt dan alleen in deze browser.",
+    onbekend: "Bezig met verbinden…",
+  }[st];
+  dialoog({
+    titel: "Koppeling met Claude",
+    breed: true,
+    tekst: `<p>${statusTekst}</p>
+      <p>Je taken staan in deze browser. Via de koppeling kan Claude (Claude Code) taken toevoegen, opzoeken, oppakken, afvinken en reacties plaatsen.
+      Zolang DoDay open staat zie je dat binnen een paar seconden terug. Wat Claude doet terwijl DoDay dicht is, komt binnen zodra je de pagina weer opent.</p>
+      <h3>Eenmalig instellen</h3>
+      <pre><code>claude mcp add doday -s user -- node /pad/naar/doday/mcp/server.js</code></pre>
+      <p class="zacht">Vraag daarna bijvoorbeeld: <i>“zet ‘offerte nakijken’ op mijn DoDay-lijst onder Werk, deadline vrijdag”</i>,
+      <i>“pak de volgende taak uit DoDay op”</i> of <i>“werk mijn Claude-taken in DoDay af”</i>.</p>
+      <div class="dialoog-velden">
+        <label for="dlgKoppeling">Koppeling</label>
+        <label class="schakelaar"><input type="checkbox" id="dlgKoppeling" ${koppelingAan() ? "checked" : ""}> aan</label>
+        <label for="dlgPoort">Poort</label>
+        <input class="tekstveld" id="dlgPoort" inputmode="numeric" value="${poort()}">
+      </div>`,
+    knoppen: [{ label: "Sluiten", waarde: "ok", soort: "primair" }],
+  }).then(() => {
+    const d = $("#dialoog");
+    const aan = d.querySelector("#dlgKoppeling")?.checked ?? true;
+    const p = Number(d.querySelector("#dlgPoort")?.value) || STANDAARD_POORT;
+    const veranderd = aan !== koppelingAan() || p !== poort();
+    ls.set(LS.koppeling, aan);
+    ls.set(LS.poort, p);
+    if (veranderd) { koppeling.stempel = null; koppeling.gewijzigd = true; koppeling.status = "onbekend"; renderIndicatoren(); synchroniseer(); }
+  });
+}
+
+function toonHulp() {
+  dialoog({
+    titel: "Uitleg",
+    breed: true,
+    tekst: `<h3>Werken met DoDay</h3>
+      <ul>
+        <li><b>Categorieën</b> werken als projecten: elk met een lijst, een bord en een kalender. Verdeel ze met <i>Sectie toevoegen</i>.</li>
+        <li><b>Taak toevoegen:</b> via <i>Taak toevoegen</i>, de + bij een sectie, of <kbd>n</kbd>. Na Enter kun je meteen de volgende typen.</li>
+        <li><b>Direct aanpassen:</b> klik in de lijst op een cel (toegewezen, deadline, prioriteit, status) om hem te wijzigen.</li>
+        <li><b>Details:</b> klik op een taak voor beschrijving, subtaken en activiteit. Plaats daar reacties; Claude doet dat ook.</li>
+        <li><b>Slepen:</b> naar een andere plek, sectie of kolom, naar een categorie in de zijbalk, of in de kalender naar een andere dag.</li>
+        <li><b>Toewijzen aan Claude:</b> via de kolom <i>Toegewezen</i>, of sleep de taak op <i>Claude</i> in de zijbalk. Claude pakt die taken eerst op als je vraagt om DoDay-taken af te werken.</li>
+        <li><b>Eén taak aan Claude geven:</b> klik op het Claude-sterretje bij een taak (of druk <kbd>c</kbd>) en plak de verwijzing in Claude. Je kunt een taak ook rechtstreeks naar het Claude-venster slepen.</li>
+      </ul>
+      <h3>Sneltoetsen</h3>
+      <ul><li><kbd>n</kbd> nieuwe taak</li><li><kbd>c</kbd> verwijzing voor Claude kopiëren</li><li><kbd>/</kbd> zoeken</li><li><kbd>Esc</kbd> paneel of menu sluiten</li><li><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> reactie plaatsen</li></ul>
+      <h3>Waar staan mijn gegevens?</h3>
+      <p>Alleen in deze browser (IndexedDB), op dit apparaat. Er gaat niets naar internet. Maak dus regelmatig een back-up:
+      de knop rechtsboven is <span class="let-op-tekst">oranje</span> zodra er wijzigingen zijn die nog niet in een back-up staan en downloadt met één klik een <code>.json</code>.
+      Terugzetten gaat via ⚙ → <i>Back-up terugzetten</i>. Is Claude gekoppeld, dan staat er ook een kopie in <code>~/.doday/doday.json</code>.</p>`,
+    knoppen: [{ label: "Sluiten", waarde: "ok", soort: "primair" }],
+  });
+}
+
+function pasKleurModusToe(modus) {
+  if (modus === "auto") localStorage.removeItem(LS.kleurmodus); else localStorage.setItem(LS.kleurmodus, modus);
+  const html = document.documentElement;
+  if (modus === "licht") html.setAttribute("data-theme", "light");
+  else if (modus === "donker") html.setAttribute("data-theme", "dark");
+  else html.removeAttribute("data-theme");
+}
+
+/* ================= Achtergrondfoto ================= */
+let eigenFotoUrl = null;
+const achtergrondKeuze = () => ls.get(LS.achtergrond, STANDAARD_ACHTERGROND);
+async function pasAchtergrondToe() {
+  const keuze = achtergrondKeuze();
+  let url = null;
+  if (keuze === "eigen") {
+    if (!eigenFotoUrl) {
+      const blob = await idbGet("achtergrond-eigen").catch(() => null);
+      if (blob instanceof Blob) eigenFotoUrl = URL.createObjectURL(blob);
+    }
+    url = eigenFotoUrl;
+  } else if (ACHTERGRONDEN.some((a) => a.id === keuze)) url = `achtergronden/${keuze}.jpg`;
+  const html = document.documentElement;
+  html.classList.toggle("met-foto", !!url);
+  if (url) html.style.setProperty("--foto", `url("${url}")`); else html.style.removeProperty("--foto");
+}
+
+/* Eigen foto: verkleind tot max. 2400 px en als JPEG in IndexedDB bewaard (gaat niet mee in back-ups). */
+async function kiesEigenFoto(bestand) {
+  if (!bestand.type.startsWith("image/")) { toast("Kies een afbeelding (jpg, png, webp…)."); return; }
+  let blob = bestand;
+  try {
+    const bmp = await createImageBitmap(bestand);
+    const schaal = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * schaal);
+    c.height = Math.round(bmp.height * schaal);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    blob = (await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85))) || bestand;
+  } catch {}
+  try { await idbPut("achtergrond-eigen", blob); }
+  catch (e) { toast(`Foto opslaan mislukt: ${e.message}`); return; }
+  if (eigenFotoUrl) URL.revokeObjectURL(eigenFotoUrl);
+  eigenFotoUrl = null;
+  ls.set(LS.achtergrond, "eigen");
+  await pasAchtergrondToe();
+  renderPop();
+}
+
+function achtergrondKiezer() {
+  const k = achtergrondKeuze();
+  const gekozen = ACHTERGRONDEN.find((a) => a.id === k);
+  return `<div class="pop-label">Achtergrond</div>
+    <div class="foto-kiezer">
+      <button class="foto-optie geen ${k === "geen" ? "aan" : ""}" data-actie="achtergrond" data-waarde="geen" title="Geen foto">Geen</button>
+      ${ACHTERGRONDEN.map((a) => `<button class="foto-optie ${k === a.id ? "aan" : ""}" data-actie="achtergrond" data-waarde="${a.id}" title="${esc(a.naam)}" aria-label="${esc(a.naam)}" style="background-image:url('achtergronden/${a.id}-klein.jpg')"></button>`).join("")}
+      <button class="foto-optie eigen ${k === "eigen" ? "aan" : ""}" data-actie="eigen-foto" title="Eigen foto kiezen" ${k === "eigen" && eigenFotoUrl ? `style="background-image:url('${eigenFotoUrl}')"` : ""}>${k === "eigen" && eigenFotoUrl ? "" : `${IC.plus}<span>Eigen</span>`}</button>
+    </div>
+    ${gekozen ? `<div class="foto-credit">Foto: <a href="${gekozen.url}" target="_blank" rel="noopener noreferrer">${esc(gekozen.maker)}</a> op Unsplash</div>` : k === "eigen" ? `<div class="foto-credit">Eigen foto · <button class="link" data-actie="eigen-foto">andere kiezen</button></div>` : ""}`;
+}
+
+/* Volgorde tussen buren berekenen (drijvende komma; nooit hernummeren nodig). */
+function volgordeTussen(lijst, index) {
+  const voor = lijst[index - 1], na = lijst[index];
+  if (voor && na) return (voor.volgorde + na.volgorde) / 2;
+  if (voor) return voor.volgorde + 1;
+  if (na) return na.volgorde - 1;
+  return 0;
+}
+
+/* ================= Tekstvelden in het paneel (met conflictdetectie) ================= */
+const tekstTimers = {};
+function bewaarTekstVeld(id, veld, waarde, direct = false) {
+  clearTimeout(tekstTimers[veld]);
+  tekstTimers[veld] = null;
+  const doe = () => {
+    tekstTimers[veld] = null;
+    const t = taakVan(id);
+    if (!t) return;
+    const schoon = veld === "titel" ? waarde.replace(/\s*\n\s*/g, " ").trim() : waarde;
+    if (veld === "titel" && !schoon) return;
+    const b = ui.basis[veld];
+    if (b && b.id === id && t[veld] !== b.waarde && t[veld] !== schoon) {
+      // Intussen elders gewijzigd (Claude of een ander tabblad): niet blind overschrijven.
+      const nieuw = t[veld];
+      ui.basis[veld] = { id, waarde: nieuw };
+      const invoer = $(`#paneel [data-veld="${veld}"]`);
+      if (invoer && ui.open === id) { invoer.value = nieuw; pasHoogteAan(invoer); }
+      toast(`De ${veld === "titel" ? "titel" : "beschrijving"} is intussen elders gewijzigd; jouw versie is niet opgeslagen.`,
+        { label: "Toch mijn versie", doe: () => wijzigTaak(id, { [veld]: schoon }) });
+      return;
+    }
+    ui.basis[veld] = { id, waarde: schoon };
+    if (t[veld] !== schoon) wijzigTaak(id, { [veld]: schoon }, { paneel: false });
+  };
+  if (direct) doe(); else tekstTimers[veld] = setTimeout(doe, 300);
+}
+
+function flushTekstVelden() {
+  const p = $("#paneel");
+  for (const veld of ["titel", "notitie"]) {
+    const el = p.querySelector(`[data-veld="${veld}"]`);
+    if (el && ui.open && tekstTimers[veld]) bewaarTekstVeld(ui.open, veld, el.value, true);
+  }
+}
+
+function openTaak(id) {
+  if (ui.open && ui.open !== id) { flushTekstVelden(); ui.reactieTekst = ""; }
+  ui.open = id;
+  ui.pop = null;
+  render();
+}
+
+/* ================= Gebeurtenissen ================= */
+function koppelGebeurtenissen() {
+  // Tekenen uitstellen tot na de klik (zie render()).
+  document.addEventListener("pointerdown", (e) => { if (e.button === 0) ui.muisOmlaag = true; }, true);
+  const losgelaten = () => {
+    if (!ui.muisOmlaag) return;
+    ui.muisOmlaag = false;
+    setTimeout(() => { const w = ui.renderWacht; ui.renderWacht = null; if (w) render(w); }, 0);
+  };
+  document.addEventListener("pointerup", losgelaten, true);
+  document.addEventListener("pointercancel", losgelaten, true);
+  document.addEventListener("dragstart", losgelaten, true);
+
+  document.addEventListener("click", (e) => {
+    const popAnker = e.target.closest("[data-pop]");
+    const inPop = e.target.closest("#laag");
+    if (popAnker && !inPop) {
+      e.stopPropagation();
+      const soort = popAnker.dataset.pop;
+      if (ui.pop && ui.pop.soort === soort && ui.pop.id === popAnker.dataset.id) { sluitPop(); return; }
+      openPop(soort, popAnker, popAnker.dataset.id);
+      return;
+    }
+    if (!inPop && ui.pop) sluitPop();
+    const el = e.target.closest("[data-actie]");
+    if (el) doeActie(el, e);
+  });
+
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (el.id === "zoek") { ui.zoek = el.value; ui.snel = null; render({ paneel: false }); return; }
+    if (el.dataset.snel !== undefined) { ui.snelTekst[el.dataset.snel] = el.value; return; }
+    if (el.dataset.hernoem !== undefined && ui.hernoem) { ui.hernoem.tekst = el.value; return; }
+    if (el.id === "nieuweSectie" && ui.nieuweSectie) { ui.nieuweSectie.tekst = el.value; return; }
+    if (el.id === "reactieInvoer") { ui.reactieTekst = el.value; pasHoogteAan(el); return; }
+    if (el.id === "instNaam") { ls.set(LS.naam, el.value); renderZijbalk(); renderIndicatoren(); return; }
+    if (el.id === "popDatum") { el.classList.remove("ongeldig"); return; }
+    if (el.tagName === "TEXTAREA" && el.dataset.auto !== undefined) pasHoogteAan(el);
+    if ((el.dataset.veld === "titel" || el.dataset.veld === "notitie") && ui.open) bewaarTekstVeld(ui.open, el.dataset.veld, el.value);
+  });
+
+  document.addEventListener("change", (e) => {
+    const el = e.target;
+    if (el.id === "bestandKiezer") { const f = el.files[0]; el.value = ""; if (f) zetBackupTerug(f); return; }
+    if (el.id === "fotoKiezer") { const f = el.files[0]; el.value = ""; if (f) kiesEigenFoto(f); return; }
+    if (el.dataset.subTitel && ui.open) {
+      const t = taakVan(ui.open);
+      const titel = el.value.trim();
+      if (t) wijzigTaak(t.id, { subtaken: titel ? t.subtaken.map((s) => (s.id === el.dataset.subTitel ? { ...s, titel } : s)) : t.subtaken.filter((s) => s.id !== el.dataset.subTitel) }, { paneel: false });
+    }
+  });
+
+  document.addEventListener("focusin", (e) => {
+    const veld = e.target.dataset?.veld;
+    if ((veld === "titel" || veld === "notitie") && ui.open) {
+      const t = taakVan(ui.open);
+      if (t && !tekstTimers[veld]) ui.basis[veld] = { id: t.id, waarde: t[veld] };
+    }
+  });
+
+  document.addEventListener("keydown", opToets);
+
+  document.addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (el.dataset?.snel !== undefined) {
+      // Leeg weggeklikt: invoerregel sluiten. Met tekst laten staan, dan raak je niets kwijt.
+      const sleutel = el.dataset.snel;
+      setTimeout(() => {
+        if (ui.snel === sleutel && !(ui.snelTekst[sleutel] || "").trim() && document.activeElement?.dataset?.snel === undefined) { ui.snel = null; render({ paneel: false }); }
+      }, 150);
+    }
+    if (el.dataset?.hernoem !== undefined && !el.dataset.geannuleerd) {
+      setTimeout(() => { if (ui.hernoem && document.activeElement?.dataset?.hernoem === undefined) rondHernoemAf(true); }, 0);
+    }
+    if (el.id === "nieuweSectie") {
+      setTimeout(() => {
+        if (!ui.nieuweSectie || document.activeElement?.id === "nieuweSectie") return;
+        if (ui.nieuweSectie.tekst.trim()) maakNieuweSectie(false); else { ui.nieuweSectie = null; render({ paneel: false }); }
+      }, 150);
+    }
+    const veld = el.dataset?.veld;
+    if ((veld === "titel" || veld === "notitie") && ui.open && tekstTimers[veld]) bewaarTekstVeld(ui.open, veld, el.value, true);
+  });
+
+  koppelSlepen();
+
+  // Uitklapper sluiten bij scrollen of een andere venstergrootte (hij staat vast op het scherm).
+  document.addEventListener("scroll", (e) => { if (ui.pop && !(e.target instanceof Element && e.target.closest("#laag"))) sluitPop(); }, true);
+  window.addEventListener("resize", () => sluitPop());
+  window.addEventListener("focus", () => synchroniseer());
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) synchroniseer(); });
+  kanaal?.addEventListener("message", async () => {
+    const opgeslagen = await idbGet("document");
+    if (!opgeslagen) return;
+    const samen = samenvoegen(doc, normaliseer(opgeslagen));
+    if (!gelijk(samen, doc)) { doc = samen; renderVanBuiten(); }
+  });
+  // Na middernacht kloppen "Vandaag" en "Te laat" weer.
+  let dag = isoDag();
+  setInterval(() => { if (isoDag() !== dag) { dag = isoDag(); render({ paneel: false }); } }, 60000);
+}
+
+function doeActie(el, e) {
+  const a = el.dataset.actie;
+  const waarde = el.dataset.waarde;
+  const popTaak = ui.pop?.id;
+  switch (a) {
+    case "weergave": zetWeergave(el.dataset.weergave); break;
+    case "layout": ui.layout = waarde; ls.set(LS.layout, waarde); ui.snel = null; ui.nieuweSectie = null; render({ paneel: false }); break;
+    case "open":
+      if (e.target.closest(".vink")) return;
+      openTaak(el.dataset.id);
+      break;
+    case "vink": e.stopPropagation(); vinkAf(el.dataset.id); break;
+    case "claude-kopie": e.stopPropagation(); kopieerVoorClaude(el.dataset.id); break;
+    case "sluit-paneel": flushTekstVelden(); ui.open = null; render(); break;
+    case "verwijder-taak": verwijderTaak(el.dataset.id); break;
+    case "snel": e.stopPropagation(); openSnel(el.dataset.sleutel); break;
+    case "nieuwe-taak": sluitPop(); nieuweTaakKnop(); break;
+    case "nieuwe-cat": nieuweCategorie(el.dataset.voor); break;
+    case "nieuwe-sectie": ui.pop = null; ui.nieuweSectie = { tekst: "" }; render({ paneel: false }); $("#nieuweSectie")?.focus(); break;
+    case "inklap": {
+      const s = el.dataset.sleutel;
+      if (ui.ingeklapt[s]) delete ui.ingeklapt[s]; else ui.ingeklapt[s] = true;
+      ls.set(LS.ingeklapt, ui.ingeklapt);
+      render({ paneel: false });
+      break;
+    }
+    case "zijbalk":
+      if (matchMedia("(max-width: 760px)").matches) ui.zijbalkOpen = !ui.zijbalkOpen;
+      else { ui.zijbalkDicht = !ui.zijbalkDicht; ls.set(LS.zijbalk, ui.zijbalkDicht); }
+      render({ paneel: false });
+      break;
+    case "zijbalk-dicht": ui.zijbalkOpen = false; render({ paneel: false }); break;
+    case "start-tab": ui.startTab = waarde; ls.set(LS.startTab, waarde); render({ paneel: false }); break;
+    case "kal-maand": ui.kalMaand = maandPlus(ui.kalMaand, Number(el.dataset.delta)); ui.snel = null; render({ paneel: false }); break;
+    case "kal-vandaag": ui.kalMaand = isoDag().slice(0, 7); render({ paneel: false }); break;
+    case "backup": sluitPop(); maakBackup(); break;
+    case "backup-terug": sluitPop(); $("#bestandKiezer").click(); break;
+    case "koppeling": sluitPop(); toonKoppeling(); break;
+    case "hulp": sluitPop(); toonHulp(); break;
+    case "kleurmodus": pasKleurModusToe(waarde); renderPop(); break;
+    case "achtergrond": ls.set(LS.achtergrond, waarde); pasAchtergrondToe().then(renderPop); break;
+    case "eigen-foto": $("#fotoKiezer").click(); break;
+    case "hernoem-cat": startHernoem("cat", el.dataset.id, el.dataset.plek || "zijbalk"); break;
+    case "hernoem-sectie": startHernoem("sectie", el.dataset.id); break;
+    case "cat-kleur": {
+      const id = el.dataset.id, kleur = el.dataset.kleur;
+      wijzig(() => { const c = catVan(id); if (c) { c.kleur = kleur; c.bijgewerkt = nu(); } }, { paneel: false });
+      break;
+    }
+    case "cat-weg": verwijderCategorie(el.dataset.id); break;
+    case "sectie-weg": verwijderSectie(el.dataset.id); break;
+    case "sectie-schuif": ui.pop = null; schuifSectie(el.dataset.id, Number(el.dataset.delta)); break;
+    case "zet-toegewezen": ui.pop = null; wijzigTaak(popTaak, { toegewezen: waarde || null }); break;
+    case "zet-prio": ui.pop = null; wijzigTaak(popTaak, { prioriteit: waarde || null }); break;
+    case "zet-status": {
+      ui.pop = null;
+      const t = taakVan(popTaak);
+      if (!t) { renderPop(); break; }
+      if (waarde === "klaar" && t.status !== "klaar") vinkAf(t.id);
+      else { ui.netAfgerond.delete(t.id); wijzigTaak(t.id, { status: waarde }); }
+      break;
+    }
+    case "zet-cat": ui.pop = null; wijzigTaak(popTaak, { categorieId: waarde || null }); break;
+    case "zet-sectie": ui.pop = null; wijzigTaak(popTaak, { sectieId: waarde || null }); break;
+    case "zet-deadline": ui.pop = null; wijzigTaak(popTaak, { deadline: waarde || null }); break;
+    case "pop-maand": ui.pop.maand = maandPlus(ui.pop.maand, Number(el.dataset.delta)); renderPop(); break;
+    case "zet-filter": ui.pop = null; ui.filter = waarde; ui.netAfgerond.clear(); ls.set(LS.filter, waarde); render({ paneel: false }); break;
+    case "zet-sorteer": ui.pop = null; ui.sorteer = waarde; ls.set(LS.sorteer, waarde); render({ paneel: false }); break;
+    case "zet-groep": ui.pop = null; ui.groep = waarde; ls.set(LS.groep, waarde); render({ paneel: false }); break;
+    case "plaats-reactie": plaatsReactie(); break;
+    case "sub-vink": {
+      const t = taakVan(ui.open);
+      if (t) wijzigTaak(t.id, { subtaken: t.subtaken.map((s) => (s.id === el.dataset.sub ? { ...s, klaar: !s.klaar } : s)) });
+      break;
+    }
+    case "sub-weg": {
+      const t = taakVan(ui.open);
+      if (t) wijzigTaak(t.id, { subtaken: t.subtaken.filter((s) => s.id !== el.dataset.sub) });
+      break;
+    }
+  }
+}
+
+function opToets(e) {
+  const el = e.target;
+  const inVeld = el.matches?.("input, textarea, select, [contenteditable]");
+  const enter = e.key === "Enter" && !e.isComposing;
+  if (el.dataset?.snel !== undefined) {
+    if (enter) { e.preventDefault(); voegSnelToe(el.dataset.snel); }
+    else if (e.key === "Escape") { ui.snel = null; render({ paneel: false }); }
+    return;
+  }
+  if (el.dataset?.hernoem !== undefined) {
+    if (enter) { e.preventDefault(); rondHernoemAf(true); }
+    else if (e.key === "Escape") { el.dataset.geannuleerd = "1"; rondHernoemAf(false); }
+    return;
+  }
+  if (el.id === "nieuweSectie") {
+    if (enter) { e.preventDefault(); maakNieuweSectie(true); }
+    else if (e.key === "Escape") { ui.nieuweSectie = null; render({ paneel: false }); }
+    return;
+  }
+  if (el.id === "popDatum" && enter) {
+    e.preventDefault();
+    const d = leesDatum(el.value);
+    if (d === null) { el.classList.add("ongeldig"); return; }
+    const id = ui.pop?.id;
+    ui.pop = null;
+    wijzigTaak(id, { deadline: d || null });
+    return;
+  }
+  if (el.id === "popNieuweSectie" && enter) {
+    e.preventDefault();
+    const naam = el.value.trim();
+    const t = taakVan(ui.pop?.id);
+    if (!naam || !t || !effCat(t)) return;
+    ui.pop = null;
+    wijzig(() => { const s = maakSectie(doc, effCat(t), naam); werkTaakBij(taakVan(t.id), { sectieId: s.id }); });
+    return;
+  }
+  if (el.id === "instNaam" && enter) { e.preventDefault(); sluitPop(); render({ paneel: false }); return; }
+  if (el.id === "reactieInvoer" && enter && (e.metaKey || e.ctrlKey)) { e.preventDefault(); plaatsReactie(); return; }
+  if (el.dataset?.veld === "titel" && enter) { e.preventDefault(); el.blur(); return; }
+  if (el.dataset?.subTitel && enter) { e.preventDefault(); el.blur(); return; }
+  if (el.id === "subNieuw" && enter) {
+    e.preventDefault();
+    const titel = el.value.trim();
+    const t = taakVan(ui.open);
+    if (titel && t) wijzigTaak(t.id, { subtaken: [...t.subtaken, { id: nieuwId(), titel, klaar: false }] });
+    return;
+  }
+  if (el.id === "zoek" && e.key === "Escape") { el.value = ""; ui.zoek = ""; el.blur(); render({ paneel: false }); return; }
+  if (e.key === "Escape") {
+    if ($("#dialoog").open) return;
+    if (sluitPop()) return;
+    if (ui.zijbalkOpen) { ui.zijbalkOpen = false; render({ paneel: false }); return; }
+    if (ui.open) { flushTekstVelden(); if (inVeld) el.blur(); ui.open = null; render(); }
+    return;
+  }
+  if (inVeld || e.metaKey || e.ctrlKey || e.altKey || $("#dialoog").open) return;
+  if ((e.key === "Enter" || e.key === " ") && el.matches?.('[role="button"],[data-actie="open"]')) { e.preventDefault(); el.click(); return; }
+  if (e.key === "n") { e.preventDefault(); nieuweTaakKnop(); }
+  else if (e.key === "c" && (el.dataset?.taak || ui.open)) { e.preventDefault(); kopieerVoorClaude(el.dataset?.taak || ui.open); }
+  else if (e.key === "/") { e.preventDefault(); $("#zoek").focus(); }
+}
+
+/* ---------- Slepen (taken en categorieën) ---------- */
+function koppelSlepen() {
+  let sleep = null; // { soort: "taak"|"cat", id }
+  const wisMarkering = () => document.querySelectorAll(".drop-boven,.drop-onder,.drop-eind,.drop-op").forEach((x) => x.classList.remove("drop-boven", "drop-onder", "drop-eind", "drop-op"));
+  const groepVan = (id) => ui.groepen.find((g) => g.taken.some((t) => t.id === id));
+
+  document.addEventListener("dragstart", (e) => {
+    const taakEl = e.target.closest?.("[data-taak]");
+    const catEl = e.target.closest?.("[data-cat-sleep]");
+    if (taakEl) { sleep = { soort: "taak", id: taakEl.dataset.taak }; taakEl.classList.add("sleept"); }
+    else if (catEl) { sleep = { soort: "cat", id: catEl.dataset.catSleep }; catEl.classList.add("sleept"); }
+    else return;
+    sluitPop();
+    // Buiten DoDay (bijv. in het Claude-venster) komt de verwijzing als tekst aan.
+    const t = sleep.soort === "taak" && taakVan(sleep.id);
+    e.dataTransfer.effectAllowed = t ? "copyMove" : "move";
+    e.dataTransfer.setData("text/plain", t ? claudeVerwijzing(t) : sleep.id);
+    if (t && /^https?:$/.test(location.protocol)) e.dataTransfer.setData("text/uri-list", taakLink(t.id));
+  });
+  document.addEventListener("dragend", () => {
+    sleep = null;
+    wisMarkering();
+    document.querySelectorAll(".sleept").forEach((x) => x.classList.remove("sleept"));
+  });
+
+  document.addEventListener("dragover", (e) => {
+    if (!sleep) return;
+    wisMarkering();
+    if (sleep.soort === "cat") {
+      const doel = e.target.closest("[data-cat-sleep]");
+      if (!doel || doel.dataset.catSleep === sleep.id) return;
+      e.preventDefault();
+      const r = doel.getBoundingClientRect();
+      doel.classList.add(e.clientY < r.top + r.height / 2 ? "drop-boven" : "drop-onder");
+      return;
+    }
+    const claudeDoel = e.target.closest("[data-claude-drop]");
+    if (claudeDoel) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; claudeDoel.classList.add("drop-op"); return; }
+    const catDoel = e.target.closest("[data-cat-drop]");
+    if (catDoel) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; catDoel.classList.add("drop-op"); return; }
+    const zone = e.target.closest("[data-zone]");
+    if (!zone) return;
+    const groep = ui.groepen.find((g) => g.sleutel === zone.dataset.zone);
+    const zelfde = groepVan(sleep.id) === groep;
+    if (!groep || (zelfde && !groep.sorteerbaar) || (!zelfde && !groep.nieuw)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const rij = e.target.closest("[data-taak]");
+    if (rij && rij.dataset.taak !== sleep.id && groep.sorteerbaar) {
+      const r = rij.getBoundingClientRect();
+      rij.classList.add(e.clientY < r.top + r.height / 2 ? "drop-boven" : "drop-onder");
+    } else zone.classList.add("drop-eind");
+  });
+
+  document.addEventListener("drop", (e) => {
+    if (!sleep) return;
+    e.preventDefault();
+    const s = sleep;
+    sleep = null;
+    wisMarkering();
+    if (s.soort === "cat") {
+      const doel = e.target.closest("[data-cat-sleep]");
+      if (!doel || doel.dataset.catSleep === s.id) return;
+      const r = doel.getBoundingClientRect();
+      const erna = e.clientY >= r.top + r.height / 2;
+      wijzig(() => {
+        const cats = actieveCategorieen(doc).filter((c) => c.id !== s.id);
+        const i = cats.findIndex((c) => c.id === doel.dataset.catSleep) + (erna ? 1 : 0);
+        cats.splice(i, 0, catVan(s.id));
+        cats.forEach((c, n) => { if (c.volgorde !== n + 1) { c.volgorde = n + 1; c.bijgewerkt = nu(); } });
+      }, { paneel: false });
+      return;
+    }
+    if (e.target.closest("[data-claude-drop]")) {
+      const t = taakVan(s.id);
+      if (t && t.toegewezen !== CLAUDE) {
+        wijzigTaak(s.id, { toegewezen: CLAUDE });
+        toast(`“${t.titel}” toegewezen aan Claude`, { label: "Verwijzing kopiëren", doe: () => kopieerVoorClaude(s.id) });
+      }
+      return;
+    }
+    const catDoel = e.target.closest("[data-cat-drop]");
+    if (catDoel) {
+      const catId = catDoel.dataset.catDrop || null;
+      const t = taakVan(s.id);
+      if (t && effCat(t) !== catId) {
+        const inDoel = actieveTaken(doc).filter((x) => effCat(x) === catId);
+        wijzigTaak(s.id, { categorieId: catId, volgorde: inDoel.length ? Math.max(...inDoel.map((x) => x.volgorde)) + 1 : 0 });
+        toast(`Verplaatst naar ${catId ? catVan(catId).naam : "Zonder categorie"}`);
+      }
+      return;
+    }
+    const zone = e.target.closest("[data-zone]");
+    const groep = zone && ui.groepen.find((x) => x.sleutel === zone.dataset.zone);
+    if (!groep) return;
+    const velden = {};
+    if (groepVan(s.id) !== groep && groep.nieuw) {
+      Object.assign(velden, groep.nieuw);
+      if (velden.status === "klaar") ui.netAfgerond.delete(s.id);
+    }
+    if (groep.sorteerbaar) {
+      // Alleen open buren tellen: afgeronde taken staan altijd onderaan met een eigen volgorde.
+      const lijst = groep.taken.filter((t) => t.id !== s.id && !isAfgerond(t));
+      const rij = e.target.closest("[data-taak]");
+      let index = lijst.length;
+      if (rij && rij.dataset.taak !== s.id) {
+        const i = lijst.findIndex((t) => t.id === rij.dataset.taak);
+        if (i >= 0) { const r = rij.getBoundingClientRect(); index = i + (e.clientY >= r.top + r.height / 2 ? 1 : 0); }
+      }
+      velden.volgorde = volgordeTussen(lijst, index);
+    }
+    if (Object.keys(velden).length) wijzigTaak(s.id, velden);
+  });
+}
+
+/* ================= Intro (alleen het eerste bezoek) ================= */
+function sluitIntro() {
+  const intro = document.getElementById("intro");
+  if (!intro) return;
+  if (document.documentElement.classList.contains("geen-intro")) { intro.remove(); return; }
+  ls.set(LS.intro, true);
+  // Minstens de animatie laten uitspelen (gerekend vanaf het laden van de pagina), tenzij je klikt.
+  const duur = matchMedia("(prefers-reduced-motion: reduce)").matches ? 700 : 2700;
+  let klaar = false;
+  const weg = () => {
+    if (klaar) return;
+    klaar = true;
+    intro.classList.add("weg");
+    setTimeout(() => intro.remove(), 650);
+  };
+  const timer = setTimeout(weg, Math.max(0, duur - performance.now()));
+  intro.addEventListener("click", () => { clearTimeout(timer); weg(); });
+}
+
+/* ================= Opstarten ================= */
+async function start() {
+  document.getElementById("app").innerHTML = `
+    <header class="topbar" id="topbar"></header>
+    <div class="werkvlak">
+      <div class="zijbalk-scherm" data-actie="zijbalk-dicht"></div>
+      <nav class="zijbalk" id="zijbalk" aria-label="Weergaven en categorieën"></nav>
+      <main class="hoofd"><div class="hoofd-kop" id="hoofdKop"></div><div class="hoofd-inhoud" id="hoofdInhoud"></div></main>
+      <aside class="paneel" id="paneel" aria-label="Taakdetails"></aside>
+    </div>
+    <div id="laag"></div>
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+    <dialog id="dialoog"></dialog>
+    <input type="file" id="bestandKiezer" accept=".json,application/json" hidden>
+    <input type="file" id="fotoKiezer" accept="image/*" hidden>`;
+  renderTopbar();
+  try {
+    const opgeslagen = await idbGet("document");
+    if (opgeslagen) doc = normaliseer(opgeslagen);
+  } catch (e) {
+    toast(`Kon de opgeslagen taken niet lezen: ${e.message}`);
+  }
+  navigator.storage?.persist?.();
+  pasAchtergrondToe();
+  koppelGebeurtenissen();
+  render();
+  sluitIntro();
+  openUitHash();
+  window.addEventListener("hashchange", openUitHash);
+  synchroniseer();
+  if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+start();

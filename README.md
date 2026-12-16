@@ -1,0 +1,84 @@
+# DoDay
+
+Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen browser draait. Geen account, geen server, geen cloud. Via een kleine lokale MCP-server kan Claude taken toevoegen, oppakken en afronden.
+
+## Functies
+
+- **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**.
+- **Spreadsheet-lijst** waarin je toegewezen persoon, deadline, prioriteit en status direct in de cel aanpast.
+- **Detailpaneel** met beschrijving, subtaken, activiteit en reacties (van jou en van Claude).
+- **Startpagina** met je taken (binnenkort, te laat, afgerond), categorieën en wat Claude doet.
+- **Slepen**: binnen een sectie of naar een andere sectie, kolom of dag, en naar een categorie in de zijbalk.
+- **Achtergrondfoto's** (of een eigen foto), plus lichte en donkere modus.
+- **Sneltoetsen**: `n` nieuwe taak, `/` zoeken, `c` verwijzing voor Claude kopiëren, `Esc` sluiten.
+
+## Waar staan mijn gegevens?
+
+Alleen in de browser waarin je DoDay gebruikt (IndexedDB), op dat apparaat. Er gaat niets naar internet.
+
+- **Back-up**: de knop rechtsboven wordt oranje zodra er wijzigingen zijn die nog niet in een back-up staan. Met één klik download je een `doday-backup-jjjj-mm-dd.json`. Terugzetten gaat via het avatarmenu, onder *Back-up terugzetten*.
+- **Koppeling met Claude**: als die aan staat, staat er ook een kopie in `~/.doday/doday.json`. Die kopie is geen back-up.
+- Een eigen achtergrondfoto blijft alleen in de browser en gaat niet mee in back-ups.
+
+## Hosten op GitHub Pages
+
+DoDay is een statische site zonder build-stap. Zet de repository op GitHub en kies bij *Settings → Pages* de branch `main` met de map `/ (root)`. De app werkt daarna op `https://<gebruiker>.github.io/doday/`. Hij is te installeren als app (PWA) en werkt offline.
+
+## Claude koppelen (MCP)
+
+Eenmalig, met Node 18 of nieuwer:
+
+```sh
+claude mcp add doday -s user -- node /pad/naar/doday/mcp/server.js
+```
+
+Daarna kun je in Claude Code bijvoorbeeld vragen:
+- *“Zet ‘offerte nakijken’ op mijn DoDay-lijst onder Werk, deadline vrijdag.”*
+- *“Pak de volgende taak uit DoDay op.”*
+- *“Werk mijn Claude-taken in DoDay af.”*
+
+Tools: `taken_lijst`, `taak_ophalen`, `taak_toevoegen`, `taak_bijwerken`, `taak_oppakken`, `taak_afronden`, `reactie_plaatsen`, `taak_verwijderen`, `categorieen_lijst`, `categorie_toevoegen`, `categorie_bijwerken`, `categorie_verwijderen`.
+
+### Eén taak aan Claude geven
+
+- Klik op het **Claude-sterretje** bij een taak, of druk `c` als de taak open staat. DoDay kopieert dan een verwijzing met titel, details, id en een link naar het klembord. Plak die in Claude.
+- Of **sleep de taak naar het Claude-venster**: de verwijzing komt daar als tekst binnen.
+- Sleep je een taak op **Claude** in de zijbalk, dan wordt hij aan Claude toegewezen. Claude pakt toegewezen taken als eerste op.
+- Een link `…/#taak=<id>` opent die taak direct in DoDay.
+
+### Hoe de koppeling werkt
+
+De MCP-server werkt op `~/.doday/doday.json` en start zo nodig een kleine **brug** (`mcp/brug.js`) op `http://127.0.0.1:47730`. De open DoDay-pagina synchroniseert elke paar seconden met die brug. Wijzigingen worden per taak samengevoegd: de nieuwste wint, en reacties gaan nooit verloren. Wat Claude doet terwijl DoDay dicht is, komt binnen zodra je de pagina weer opent.
+
+De brug luistert alleen op 127.0.0.1 en accepteert alleen verzoeken van:
+- `https://vdkolk.github.io`
+- `localhost` / `127.0.0.1` op de ontwikkelpoorten 8000, 8080, 8765, 5500, 4173, 5173 en 3000.
+
+Host je DoDay op een ander adres, voeg dat dan toe met `DODAY_ORIGINS=https://mijn.domein`. Andere instellingen:
+
+| Variabele | Betekenis | Standaard |
+|---|---|---|
+| `DODAY_MAP` | map met `doday.json` | `~/.doday` |
+| `DODAY_POORT` | poort van de brug | `47730` |
+| `DODAY_NAAM` | naam waaronder de MCP taken oppakt | `Claude` |
+| `DODAY_GEEN_BRUG` | brug niet automatisch starten | – |
+
+Firefox, Brave en Chrome werken alle drie. Chrome en Brave vragen mogelijk één keer toestemming voor toegang tot het lokale netwerk.
+
+## Ontwikkelen
+
+```sh
+npm run dev    # python3 -m http.server 8000
+npm run brug   # brug los starten
+npm test       # node --test test/*.test.js
+```
+
+- `model.js` bevat het datamodel en het samenvoegen. Browser en Node gebruiken hetzelfde bestand.
+- `app.js` is de interface, `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
+- `mcp/server.js` is de MCP-server (stdio, zonder dependencies), `mcp/brug.js` de lokale brug en `mcp/opslag.js` regelt het bestand met vergrendeling.
+
+**Versies**: `APP_VERSIE` in `app.js` volgt `bestaansjaar.maand.releasenr`. Verhoog bij elke release ook `CACHE_VERSIE` in `sw.js`, zodat geïnstalleerde apps de nieuwe bestanden ophalen.
+
+## Foto's
+
+De achtergronden komen van Unsplash (Unsplash-licentie): Alexey Topolyanskiy (fjord), Matteo Minelli (meer), Go Wild (bergen), Philippe Wuyts (canyon), Kenneth Thewissen (zonsondergang) en Tim de Groot (woestijn).

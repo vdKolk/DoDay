@@ -1,0 +1,13 @@
+{
+  "name": "doday",
+  "private": true,
+  "description": "DoDay: takenlijst in de browser, met MCP-koppeling voor Claude.",
+  "type": "module",
+  "scripts": {
+    "mcp": "node mcp/server.js",
+    "brug": "node mcp/brug.js",
+    "dev": "python3 -m http.server 8000",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=20" }
+}

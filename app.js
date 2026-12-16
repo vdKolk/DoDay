@@ -18,7 +18,7 @@ import {
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 
-const APP_VERSIE = "1.14.0"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
+const APP_VERSIE = "1.14.1"; // bestaansjaar.maand.releasenr (zelfde notatie als ContactPlanner)
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {

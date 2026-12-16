@@ -1609,7 +1609,7 @@ function toonHulp() {
         "<b>Eén taak aan Claude geven:</b> klik op het Claude-sterretje bij een taak (of druk <kbd>c</kbd>) en plak de verwijzing in Claude. Je kunt een taak ook rechtstreeks naar het Claude-venster slepen.",
       ].map((x) => `<li>${_(x)}</li>`).join("")}</ul>
       <h3>${_("Sneltoetsen")}</h3>
-      <ul><li><kbd>n</kbd> ${_("nieuwe taak")}</li><li><kbd>c</kbd> ${_("verwijzing voor Claude kopiëren")}</li><li><kbd>/</kbd> ${_("zoeken")}</li><li><kbd>Esc</kbd> ${_("paneel of menu sluiten")}</li><li><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> ${_("reactie plaatsen")}</li></ul>
+      <ul><li><kbd>n</kbd> ${_("nieuwe taak")}</li><li><kbd>c</kbd> ${_("verwijzing voor Claude kopiëren")}</li><li><kbd>/</kbd> ${_("zoeken")}</li><li><kbd>i</kbd> ${_("intro opnieuw afspelen")}</li><li><kbd>Esc</kbd> ${_("paneel of menu sluiten")}</li><li><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> ${_("reactie plaatsen")}</li></ul>
       <h3>${_("Waar staan mijn gegevens?")}</h3>
       <p>${_("Alleen in deze browser (IndexedDB), op dit apparaat. Er gaat niets naar internet. Maak dus regelmatig een back-up: de knop rechtsboven is <span class=\"let-op-tekst\">oranje</span> zodra er wijzigingen zijn die nog niet in een back-up staan en downloadt met één klik een <code>.json</code>. Terugzetten gaat via je avatar rechtsboven → <i>Back-up terugzetten</i>. Is Claude gekoppeld, dan staat er ook een kopie in <code>~/.doday/doday.json</code>.")}</p>`,
     knoppen: [{ label: _("Sluiten"), waarde: "ok", soort: "primair" }],
@@ -1988,6 +1988,7 @@ function opToets(e) {
   if (e.key === "n") { e.preventDefault(); nieuweTaakKnop(); }
   else if (e.key === "c" && (el.dataset?.taak || ui.open)) { e.preventDefault(); kopieerVoorClaude(el.dataset?.taak || ui.open); }
   else if (e.key === "/") { e.preventDefault(); $("#zoek").focus(); }
+  else if (e.key === "i") { e.preventDefault(); speelIntro(); }
 }
 
 /* ---------- Slepen (taken en categorieën) ---------- */
@@ -2115,23 +2116,37 @@ function koppelSlepen() {
   });
 }
 
-/* ================= Intro (één keer per versie) ================= */
-function sluitIntro() {
-  const intro = document.getElementById("intro");
-  if (!intro) return;
-  if (document.documentElement.classList.contains("geen-intro")) { intro.remove(); return; }
-  ls.set(LS.intro, APP_VERSIE);
-  // Minstens de animatie laten uitspelen (gerekend vanaf het laden van de pagina), tenzij je klikt.
-  const duur = matchMedia("(prefers-reduced-motion: reduce)").matches ? 700 : 2700;
+/* ================= Intro (één keer per versie, en op verzoek met i) ================= */
+let introSjabloon = null; // kopie van de intro, zodat je hem met i opnieuw kunt afspelen
+const introDuur = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? 700 : 2700;
+
+function laatIntroGaan(intro, wachtMs) {
   let klaar = false;
   const weg = () => {
     if (klaar) return;
     klaar = true;
     intro.classList.add("weg");
-    setTimeout(() => intro.remove(), 650);
+    setTimeout(() => { intro.remove(); document.documentElement.classList.add("geen-intro"); }, 650);
   };
-  const timer = setTimeout(weg, Math.max(0, duur - performance.now()));
+  const timer = setTimeout(weg, wachtMs);
   intro.addEventListener("click", () => { clearTimeout(timer); weg(); });
+}
+
+function sluitIntro() {
+  const intro = document.getElementById("intro");
+  if (!intro) return;
+  introSjabloon = intro.outerHTML;
+  if (document.documentElement.classList.contains("geen-intro")) { intro.remove(); return; }
+  ls.set(LS.intro, APP_VERSIE);
+  // Minstens de animatie laten uitspelen (gerekend vanaf het laden van de pagina), tenzij je klikt.
+  laatIntroGaan(intro, Math.max(0, introDuur() - performance.now()));
+}
+
+function speelIntro() {
+  if (!introSjabloon || document.getElementById("intro")) return;
+  document.body.insertAdjacentHTML("afterbegin", introSjabloon);
+  document.documentElement.classList.remove("geen-intro");
+  laatIntroGaan(document.getElementById("intro"), introDuur());
 }
 
 /* ================= Nieuwe versie: alles vers laden ================= */

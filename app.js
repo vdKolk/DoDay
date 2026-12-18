@@ -17,8 +17,9 @@ import {
 } from "./model.js";
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
+import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExporteerbaar, FoutWachtwoord } from "./kluis.js";
 
-const APP_VERSIE = "1.17.0"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.18.0"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -174,6 +175,7 @@ const IC = {
   omlaag: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   kruis: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
   dicht: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l4 4-4 4M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  slotOpen: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
   prullenbak: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   puntjes: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/></svg>',
   lijst: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="2.6" cy="4" r="1" fill="currentColor"/><circle cx="2.6" cy="8" r="1" fill="currentColor"/><circle cx="2.6" cy="12" r="1" fill="currentColor"/></svg>',
@@ -213,29 +215,197 @@ async function idbPut(sleutel, waarde) {
   const d = await db();
   return new Promise((ok, fout) => { const tx = d.transaction("data", "readwrite"); tx.objectStore("data").put(waarde, sleutel); tx.oncomplete = () => ok(); tx.onerror = () => fout(tx.error); });
 }
+async function idbWeg(sleutel) {
+  const d = await db();
+  return new Promise((ok, fout) => { const tx = d.transaction("data", "readwrite"); tx.objectStore("data").delete(sleutel); tx.oncomplete = () => ok(); tx.onerror = () => fout(tx.error); });
+}
 const kanaal = "BroadcastChannel" in window ? new BroadcastChannel("doday") : null;
 
-/* Lezen, samenvoegen en schrijven in één transactie: zo overschrijven twee tabbladen elkaars werk nooit. */
+/* Versleuteling (zie kluis.js). Of het document versleuteld is, volgt uit wat er opgeslagen staat; de
+   sleutel van dit apparaat staat onder "apparaatsleutel" (niet exporteerbaar). */
+const opslag = { sleutel: null, kluis: null, vergrendeld: false };
+const versleutelingAan = () => !!opslag.kluis;
+class Vergrendeld extends Error {}
+
+/* Eén schrijver tegelijk, over alle tabbladen heen (ontsleutelen kan niet binnen één IndexedDB-transactie). */
+const metSlot = (fn) => (navigator.locks ? navigator.locks.request("doday-opslag", fn) : fn());
+
+async function ontsleutelRecord(r) {
+  opslag.kluis = r.kluis;
+  for (const vers of [false, true]) {
+    if (vers || !opslag.sleutel) opslag.sleutel = (await idbGet("apparaatsleutel").catch(() => null)) || null;
+    if (!opslag.sleutel) throw new Vergrendeld();
+    try { return await ontsleutel(opslag.sleutel, r); } catch (e) { if (!(e instanceof FoutWachtwoord)) throw e; }
+  }
+  throw new Vergrendeld();
+}
+
+/* Het opgeslagen document, ontsleuteld als dat nodig is (null als er niets staat). */
+async function leesOpgeslagen() {
+  const r = await idbGet("document");
+  if (!r) { opslag.kluis = null; return null; }
+  if (isVersleuteld(r)) return ontsleutelRecord(r);
+  opslag.kluis = null;
+  return r;
+}
+
+/* Lezen, samenvoegen en schrijven onder één slot: zo overschrijven twee tabbladen elkaars werk nooit. */
 async function bewaar() {
+  if (opslag.vergrendeld) return;
   try {
-    const d = await db();
-    const opgeslagen = await new Promise((ok, fout) => {
-      const tx = d.transaction("data", "readwrite");
-      const store = tx.objectStore("data");
+    const opgeslagen = await metSlot(async () => {
+      const r = await idbGet("document");
+      const bestaand = !r ? null : isVersleuteld(r) ? await ontsleutelRecord(r) : r;
       let resultaat = doc;
-      const r = store.get("document");
-      r.onsuccess = () => {
-        try { if (r.result) resultaat = samenvoegen(normaliseer(r.result), doc); } catch { resultaat = doc; }
-        store.put(resultaat, "document");
-      };
-      tx.oncomplete = () => ok(resultaat);
-      tx.onerror = () => fout(tx.error);
+      try { if (bestaand) resultaat = samenvoegen(normaliseer(bestaand), doc); } catch { resultaat = doc; }
+      await idbPut("document", r && isVersleuteld(r) ? await versleutel(opslag.sleutel, r.kluis, resultaat) : resultaat);
+      if (!r || !isVersleuteld(r)) opslag.kluis = null;
+      return resultaat;
     });
     kanaal?.postMessage("gewijzigd");
     const samen = samenvoegen(doc, opgeslagen);
     if (!gelijk(samen, doc)) { doc = samen; koppeling.gewijzigd = true; renderVanBuiten(); }
   } catch (e) {
+    if (e instanceof Vergrendeld) { location.reload(); return; } // elders vergrendeld of opnieuw versleuteld
     toast(_("Opslaan mislukt: {fout}", { fout: e.message }));
+  }
+}
+
+/* ---------- Versleuteling: ontgrendelen, aan/uit, wachtwoord wijzigen ---------- */
+const wwVeld = (id, label, auto = "current-password") =>
+  `<label class="veld-label" for="${id}">${label}</label><input class="tekstveld breed-veld" type="password" id="${id}" autocomplete="${auto}">`;
+const leesVeld = (id) => $("#dialoog").querySelector("#" + id)?.value || "";
+const focusEerste = (d) => setTimeout(() => d.querySelector("input")?.focus(), 30);
+
+/* Bij het openen, als de sleutel van dit apparaat ontbreekt (vergrendeld, of gegevens van een ander apparaat). */
+async function ontgrendel(record) {
+  opslag.vergrendeld = true;
+  let fout = "";
+  for (;;) {
+    const keuze = await dialoog({
+      titel: _("DoDay is vergrendeld"),
+      tekst: `<p>${_("Je taken zijn versleuteld. Vul je wachtwoord in; deze browser onthoudt het daarna.")}</p>
+        ${wwVeld("dlgWw", _("Wachtwoord"))}${fout ? `<p class="fout-tekst">${esc(fout)}</p>` : ""}`,
+      knoppen: [{ label: _("Wachtwoord vergeten?"), waarde: "vergeten" }, { label: _("Ontgrendelen"), waarde: "ok", soort: "primair" }],
+      opMount: focusEerste,
+    });
+    if (keuze === "vergeten") {
+      const wis = await dialoog({
+        titel: _("Wachtwoord vergeten"),
+        tekst: `<p>${_("Zonder wachtwoord zijn de versleutelde taken niet terug te halen; ook niet door de maker van DoDay.")}</p>
+          <p>${_("Je kunt opnieuw beginnen: de taken in deze browser worden dan gewist. Daarna kun je een back-up terugzetten. Is Claude gekoppeld, dan komen de taken uit de koppeling vanzelf terug.")}</p>`,
+        knoppen: [{ label: _("Terug"), waarde: null }, { label: _("Opnieuw beginnen"), waarde: "wis", soort: "gevaar" }],
+      });
+      if (wis === "wis") {
+        await idbWeg("document"); await idbWeg("apparaatsleutel");
+        opslag.kluis = null; opslag.sleutel = null; opslag.vergrendeld = false;
+        return null;
+      }
+      fout = ""; continue;
+    }
+    if (keuze !== "ok") { fout = ""; continue; }
+    try {
+      const sleutel = await openKluis(record.kluis, leesVeld("dlgWw"));
+      const apparaat = await nietExporteerbaar(sleutel);
+      const inhoud = await ontsleutel(apparaat, record);
+      await idbPut("apparaatsleutel", apparaat);
+      Object.assign(opslag, { sleutel: apparaat, kluis: record.kluis, vergrendeld: false });
+      return inhoud;
+    } catch (e) {
+      fout = e instanceof FoutWachtwoord ? _("Onjuist wachtwoord.") : e.message;
+    }
+  }
+}
+
+async function toonVersleuteling() {
+  if (!versleutelingAan()) {
+    const keuze = await dialoog({
+      titel: _("Geavanceerde beveiliging"),
+      breed: true,
+      tekst: `<p>${_("Versleutel je taken in deze browser en je back-ups met een wachtwoord (AES-256).")}</p>
+        <ul class="zacht">
+          <li>${_("Je typt het wachtwoord één keer: deze browser onthoudt het. Je hebt het weer nodig op een andere computer, bij het terugzetten van een back-up en na <i>Nu vergrendelen</i>.")}</li>
+          <li>${_("<b>Vergeet het niet.</b> Zonder wachtwoord zijn versleutelde taken en back-ups niet terug te halen.")}</li>
+          <li>${_("De kopie voor Claude (<code>~/.doday</code>) en een eigen achtergrondfoto worden niet versleuteld.")}</li>
+        </ul>
+        ${wwVeld("dlgWw1", _("Wachtwoord (minstens 8 tekens)"), "new-password")}${wwVeld("dlgWw2", _("Herhaal wachtwoord"), "new-password")}`,
+      knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Versleuteling aanzetten"), waarde: "aan", soort: "primair" }],
+      opMount: focusEerste,
+    });
+    if (keuze !== "aan") return;
+    const w1 = leesVeld("dlgWw1"), w2 = leesVeld("dlgWw2");
+    if (w1 !== w2) { toast(_("De wachtwoorden zijn niet gelijk.")); return; }
+    try {
+      const { kluis, sleutel } = await maakKluis(w1);
+      const apparaat = await nietExporteerbaar(sleutel);
+      await metSlot(async () => {
+        const huidig = await leesOpgeslagen();
+        const inhoud = huidig ? samenvoegen(normaliseer(huidig), doc) : doc;
+        await idbPut("apparaatsleutel", apparaat);
+        await idbPut("document", await versleutel(apparaat, kluis, inhoud));
+        Object.assign(opslag, { sleutel: apparaat, kluis });
+      });
+      kanaal?.postMessage("gewijzigd");
+      ls.set(LS.backup, null); // oude (onversleutelde) back-ups tellen niet meer als actueel
+      renderIndicatoren();
+      toast(_("Versleuteling staat aan. Maak een nieuwe back-up: die is nu ook versleuteld."), { label: _("Back-up downloaden"), doe: () => maakBackup() });
+    } catch (e) { toast(e.message.startsWith("Het wachtwoord") ? _("Het wachtwoord moet minstens 8 tekens hebben.") : e.message); }
+    return;
+  }
+  const keuze = await dialoog({
+    titel: _("Geavanceerde beveiliging"),
+    tekst: `<p><span class="ok-tekst">${_("Versleuteling staat aan.")}</span> ${_("Je taken in deze browser en je back-ups zijn versleuteld. Deze browser onthoudt de sleutel.")}</p>
+      <p class="zacht">${_("<i>Nu vergrendelen</i> laat deze browser de sleutel vergeten; bij het openen vraagt DoDay dan je wachtwoord.")}</p>`,
+    knoppen: [{ label: _("Uitzetten"), waarde: "uit", soort: "gevaar" }, { label: _("Wachtwoord wijzigen"), waarde: "wijzig" },
+      { label: _("Nu vergrendelen"), waarde: "slot" }, { label: _("Sluiten"), waarde: null, soort: "primair" }],
+  });
+  if (keuze === "slot") {
+    await idbWeg("apparaatsleutel");
+    kanaal?.postMessage("vergrendeld");
+    location.reload();
+  } else if (keuze === "wijzig") {
+    const ok = await dialoog({
+      titel: _("Wachtwoord wijzigen"),
+      tekst: `${wwVeld("dlgOud", _("Huidig wachtwoord"))}${wwVeld("dlgWw1", _("Nieuw wachtwoord (minstens 8 tekens)"), "new-password")}${wwVeld("dlgWw2", _("Herhaal nieuw wachtwoord"), "new-password")}
+        <p class="zacht">${_("Oude back-ups blijven met het oude wachtwoord te openen.")}</p>`,
+      knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Wijzigen"), waarde: "ok", soort: "primair" }],
+      opMount: focusEerste,
+    });
+    if (ok !== "ok") return;
+    const oud = leesVeld("dlgOud"), w1 = leesVeld("dlgWw1"), w2 = leesVeld("dlgWw2");
+    if (w1 !== w2) { toast(_("De wachtwoorden zijn niet gelijk.")); return; }
+    try {
+      const sleutel = await openKluis(opslag.kluis, oud);
+      const { kluis } = await maakKluis(w1, sleutel);
+      await metSlot(async () => {
+        const inhoud = await leesOpgeslagen();
+        await idbPut("document", await versleutel(opslag.sleutel, kluis, inhoud || doc));
+        opslag.kluis = kluis;
+      });
+      kanaal?.postMessage("gewijzigd");
+      toast(_("Wachtwoord gewijzigd."));
+    } catch (e) { toast(e instanceof FoutWachtwoord ? _("Onjuist wachtwoord.") : e.message.startsWith("Het wachtwoord") ? _("Het wachtwoord moet minstens 8 tekens hebben.") : e.message); }
+  } else if (keuze === "uit") {
+    const ok = await dialoog({
+      titel: _("Versleuteling uitzetten?"),
+      tekst: `<p>${_("Je taken worden weer onversleuteld in deze browser bewaard, en nieuwe back-ups zijn weer leesbaar.")}</p>${wwVeld("dlgWw", _("Wachtwoord"))}`,
+      knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Uitzetten"), waarde: "ok", soort: "gevaar" }],
+      opMount: focusEerste,
+    });
+    if (ok !== "ok") return;
+    try {
+      await openKluis(opslag.kluis, leesVeld("dlgWw"));
+      await metSlot(async () => {
+        const inhoud = await leesOpgeslagen();
+        await idbPut("document", inhoud ? samenvoegen(normaliseer(inhoud), doc) : doc);
+        await idbWeg("apparaatsleutel");
+        Object.assign(opslag, { sleutel: null, kluis: null });
+      });
+      kanaal?.postMessage("gewijzigd");
+      ls.set(LS.backup, null);
+      renderIndicatoren();
+      toast(_("Versleuteling staat uit."));
+    } catch (e) { toast(e instanceof FoutWachtwoord ? _("Onjuist wachtwoord.") : e.message); }
   }
 }
 
@@ -326,8 +496,11 @@ function backupActueel() {
   return !!b && b.hash === hash(JSON.stringify(doc));
 }
 
-function maakBackup() {
-  const inhoud = { ...doc, app: "DoDay", appVersie: APP_VERSIE, gemaakt: new Date().toISOString() };
+async function maakBackup() {
+  const meta = { app: "DoDay", appVersie: APP_VERSIE, gemaakt: new Date().toISOString() };
+  const inhoud = versleutelingAan() && opslag.sleutel
+    ? { ...meta, ...(await versleutel(opslag.sleutel, opslag.kluis, doc)) }
+    : { ...doc, ...meta };
   const blob = new Blob([JSON.stringify(inhoud, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -338,12 +511,36 @@ function maakBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   ls.set(LS.backup, { hash: hash(JSON.stringify(doc)), datum: new Date().toISOString() });
   renderIndicatoren();
-  toast(_("Back-up gedownload. Bewaar het bestand op een veilige plek."));
+  toast(versleutelingAan() ? _("Versleutelde back-up gedownload. Je hebt je wachtwoord nodig om hem terug te zetten.") : _("Back-up gedownload. Bewaar het bestand op een veilige plek."));
+}
+
+/* Een versleutelde back-up: eerst met de sleutel van dit apparaat (zelfde gegevenssleutel), anders het wachtwoord. */
+async function ontsleutelBackup(envelop) {
+  if (opslag.sleutel) { try { return await ontsleutel(opslag.sleutel, envelop); } catch {} }
+  let fout = "";
+  for (;;) {
+    const keuze = await dialoog({
+      titel: _("Versleutelde back-up"),
+      tekst: `<p>${_("Vul het wachtwoord in dat gold toen deze back-up gemaakt werd.")}</p>${wwVeld("dlgWw", _("Wachtwoord"))}${fout ? `<p class="fout-tekst">${esc(fout)}</p>` : ""}`,
+      knoppen: [{ label: _("Annuleren"), waarde: null }, { label: _("Openen"), waarde: "ok", soort: "primair" }],
+      opMount: focusEerste,
+    });
+    if (keuze !== "ok") return null;
+    try { return await ontsleutel(await openKluis(envelop.kluis, leesVeld("dlgWw")), envelop); }
+    catch (e) { fout = e instanceof FoutWachtwoord ? _("Onjuist wachtwoord.") : e.message; }
+  }
 }
 
 async function zetBackupTerug(bestand) {
   let backup;
-  try { backup = normaliseer(JSON.parse(await bestand.text())); }
+  try {
+    let inhoud = JSON.parse(await bestand.text());
+    if (isVersleuteld(inhoud)) {
+      inhoud = await ontsleutelBackup(inhoud);
+      if (!inhoud) return;
+    }
+    backup = normaliseer(inhoud);
+  }
   catch (e) { toast(_("Dit bestand is geen DoDay-back-up ({fout}).", { fout: e.message })); return; }
   const aantal = actieveTaken(backup).length, cats = actieveCategorieen(backup).length;
   const keuze = await dialoog({
@@ -569,6 +766,9 @@ function renderIndicatoren() {
   el.innerHTML = `
     <button class="koppeling koppeling-${st}" data-actie="koppeling" title="${esc(st === "verbonden" ? _("Gesynchroniseerd met {map}", { map: koppeling.map || _("de brug") }) : _("Uitleg over de koppeling met Claude"))}">
       <span class="stip"></span><span class="verberg-smal">${koppelTekst}</span></button>
+    ${versleutelingAan() ? "" : `<button class="beveiliging-indicator" data-actie="versleuteling"
+        title="${esc(_("Je taken en back-ups zijn niet versleuteld. Klik om versleuteling met een wachtwoord aan te zetten."))}">
+        ${IC.slotOpen}<span class="verberg-smal">${_("Geavanceerde beveiliging uit")}</span></button>`}
     ${heeftData ? `<button class="backup-indicator ${actueel ? "ok" : "let-op"}" data-actie="backup"
         title="${esc(actueel ? _("Alles staat in de back-up van {tijd}", { tijd: b ? tijdstip(b.datum) : "" }) : _("Er zijn wijzigingen die nog niet in een back-up staan. Klik om er een te downloaden."))}">
         ${_("Back-up")}<span class="verberg-smal"> ${actueel ? _("actueel") : _("maken")}</span></button>` : ""}
@@ -1194,6 +1394,7 @@ function renderPop() {
         <button class="pop-optie" data-actie="backup"><span>${_("Back-up downloaden")}<br><span class="zacht">${b ? _("laatste: {tijd}", { tijd: tijdstip(b.datum) }) : _("nog nooit gemaakt")}</span></span></button>
         <button class="pop-optie" data-actie="backup-terug">${_("Back-up terugzetten…")}</button>
         <button class="pop-optie" data-actie="koppeling">${_("Koppeling met Claude…")}</button>
+        <button class="pop-optie" data-actie="versleuteling">${_("Geavanceerde beveiliging…")}<span class="pop-status">${versleutelingAan() ? _("aan") : _("uit")}</span></button>
         <div class="pop-label">${_("Weergave")}</div>
         ${segment("kleurmodus", modus, [["auto", _("Automatisch")], ["licht", _("Licht")], ["donker", _("Donker")]])}
         ${achtergrondKiezer()}
@@ -1863,8 +2064,12 @@ function koppelGebeurtenissen() {
   window.addEventListener("resize", () => sluitPop());
   window.addEventListener("focus", () => synchroniseer());
   document.addEventListener("visibilitychange", () => { if (!document.hidden) synchroniseer(); });
-  kanaal?.addEventListener("message", async () => {
-    const opgeslagen = await idbGet("document");
+  kanaal?.addEventListener("message", async (e) => {
+    if (e.data === "vergrendeld") { location.reload(); return; }
+    if (opslag.vergrendeld) return;
+    let opgeslagen;
+    try { opgeslagen = await leesOpgeslagen(); }
+    catch (fout) { if (fout instanceof Vergrendeld) location.reload(); return; }
     if (!opgeslagen) return;
     const samen = samenvoegen(doc, normaliseer(opgeslagen));
     if (!gelijk(samen, doc)) { doc = samen; renderVanBuiten(); }
@@ -1914,6 +2119,7 @@ function doeActie(el, e) {
     case "kal-vandaag": ui.kalMaand = isoDag().slice(0, 7); render({ paneel: false }); break;
     case "backup": sluitPop(); maakBackup(); break;
     case "backup-terug": sluitPop(); $("#bestandKiezer").click(); break;
+    case "versleuteling": sluitPop(); toonVersleuteling(); break;
     case "koppeling": sluitPop(); toonKoppeling(); break;
     case "hulp": sluitPop(); toonHulp(); break;
     case "kleurmodus": pasKleurModusToe(waarde); renderPop(); break;
@@ -2198,7 +2404,7 @@ function speelIntro() {
 /* ================= Nieuwe versie: alles vers laden ================= */
 /* Bij een nieuwe release (versie.json op de server wijkt af van APP_VERSIE) gooien we alle caches en de
    service worker weg, halen de app-bestanden opnieuw op en herladen. De taken staan in IndexedDB en blijven. */
-const APP_BESTANDEN = ["./", "index.html", "vooraf.js", "styles.css", "app.js", "model.js", "i18n.js", "sw.js", "manifest.webmanifest"];
+const APP_BESTANDEN = ["./", "index.html", "vooraf.js", "styles.css", "app.js", "model.js", "kluis.js", "i18n.js", "sw.js", "manifest.webmanifest"];
 
 async function serverVersie() {
   if (location.protocol === "file:") return null;
@@ -2263,7 +2469,12 @@ async function start() {
     <input type="file" id="fotoKiezer" accept="image/*" hidden>`;
   renderSkelet();
   try {
-    const opgeslagen = await idbGet("document");
+    const record = await idbGet("document");
+    let opgeslagen = null;
+    if (isVersleuteld(record)) {
+      try { opgeslagen = await ontsleutelRecord(record); }
+      catch (e) { if (!(e instanceof Vergrendeld)) throw e; opgeslagen = await ontgrendel(record); }
+    } else opgeslagen = record;
     if (opgeslagen) doc = normaliseer(opgeslagen);
   } catch (e) {
     toast(_("Kon de opgeslagen taken niet lezen: {fout}", { fout: e.message }));

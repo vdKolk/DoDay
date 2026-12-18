@@ -23,6 +23,17 @@ Alleen in de browser waarin je DoDay gebruikt (IndexedDB), op dat apparaat. Er g
 - **Koppeling met Claude**: als die aan staat, staat er ook een kopie in `~/.doday/doday.json`. Die kopie is geen back-up.
 - Een eigen achtergrondfoto blijft alleen in de browser en gaat niet mee in back-ups.
 
+### Geavanceerde beveiliging (versleuteling)
+
+Via het menu › *Geavanceerde beveiliging* zet je versleuteling aan met een wachtwoord. Zolang die uit staat, toont DoDay rechtsboven *Geavanceerde beveiliging uit*.
+
+- Je taken in de browser (IndexedDB) en je back-ups worden versleuteld met AES-256-GCM. De sleutel komt uit je wachtwoord (PBKDF2-SHA256, 600.000 rondes); zie `kluis.js`.
+- Je typt het wachtwoord één keer: de browser onthoudt de sleutel op dit apparaat (niet exporteerbaar). Je hebt het weer nodig op een andere computer, bij het terugzetten van een back-up van elders en na *Nu vergrendelen*.
+- Een versleutelde back-up opent met het wachtwoord dat gold toen hij gemaakt werd.
+- Zonder wachtwoord zijn versleutelde gegevens niet terug te halen.
+- Niet versleuteld: de kopie voor Claude in `~/.doday` (die heeft de MCP-server leesbaar nodig), een eigen achtergrondfoto en de instellingen in localStorage. Oude onversleutelde gegevens kunnen nog even in de opslagbestanden van de browser staan tot die ze opruimt.
+- Bescherming tegen iemand op je ingelogde computer biedt dit niet: daar zijn je computerwachtwoord en schijfversleuteling (FileVault) voor.
+
 ## Hosten op GitHub Pages
 
 DoDay is een statische site zonder build-stap. Zet de repository op GitHub en kies bij *Settings → Pages* de branch `main` met de map `/ (root)`. De app werkt daarna op `https://<gebruiker>.github.io/<repository>/`; deze versie staat op https://vdkolk.github.io/DoDay/ (let op de hoofdletters). Hij is te installeren als app (PWA) en werkt offline.

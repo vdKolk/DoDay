@@ -10,10 +10,10 @@
    Persoon (bij wie een taak kan liggen; de taak bewaart de naam in `toegewezen`):
      { id, naam, aangemaakt, bijgewerkt }
    Taak:
-     { id, titel, notitie, categorieId|null, sectieId|null, status: "open"|"bezig"|"klaar",
+     { id, titel, notitie, categorieId|null, sectieId|null, status: "open"|"bezig"|"wacht"|"klaar",
        prioriteit: null|"laag"|"normaal"|"hoog", deadline: "jjjj-mm-dd"|null,
        toegewezen: null|"ik"|"Claude"|naam, subtaken: [{ id, titel, klaar }],
-       reacties: [{ id, auteur, tekst, tijd }],
+       reacties: [{ id, auteur, tekst, tijd } | { id, verwijderd: true, tijd }],
        volgorde, aangemaakt, bijgewerkt, afgerond: iso|null }
    Verwijderd (grafsteen, zodat een verwijdering ook via synchronisatie doorkomt):
      { id, verwijderd: true, bijgewerkt }
@@ -27,7 +27,8 @@
 
 export const FORMAAT = "doday";
 export const SCHEMA_VERSIE = 1;
-export const STATUSSEN = ["open", "bezig", "klaar"];
+// wacht = de taak ligt stil tot iemand anders iets doet (input, akkoord, antwoord).
+export const STATUSSEN = ["open", "bezig", "wacht", "klaar"];
 export const PRIORITEITEN = ["laag", "normaal", "hoog"];
 export const KLEUREN = ["#0E9384", "#7F37FF", "#2563EB", "#DB2777", "#EA580C", "#CA8A04", "#16A34A", "#64748B"];
 const GRAFSTEEN_BEWAARTERMIJN_MS = 180 * 24 * 3600 * 1000;
@@ -100,12 +101,19 @@ function normaliseerPersoon(p) {
   };
 }
 
+/* Een verwijderde reactie blijft als grafsteen { id, verwijderd, tijd } staan (zonder tekst), zodat een
+   ander apparaat of de MCP hem bij het samenvoegen niet terugzet: de grafsteen wint altijd. */
 function normaliseerReacties(lijst) {
   if (!Array.isArray(lijst)) return [];
   const m = new Map();
   for (const r of lijst) {
+    if (r && r.verwijderd && geldigId(r.id)) {
+      m.set(r.id, { id: r.id, verwijderd: true, tijd: isIso(r.tijd) ? r.tijd : new Date(0).toISOString() });
+      continue;
+    }
     if (!r || !isTekst(r.tekst) || !r.tekst.trim()) continue;
     const id = geldigId(r.id) ? r.id : nieuwId();
+    if (m.get(id)?.verwijderd) continue;
     m.set(id, {
       id,
       auteur: isTekst(r.auteur) && r.auteur.trim() ? r.auteur.trim().slice(0, 60) : "Ik",
@@ -203,7 +211,7 @@ function kiesNieuwste(x, y) {
   // Reacties gaan nooit verloren: altijd de vereniging van beide kanten.
   if (!winnaar.verwijderd && (x.reacties?.length || y.reacties?.length)) {
     const samen = normaliseerReacties([...(x.reacties || []), ...(y.reacties || [])]);
-    if (samen.length !== (winnaar.reacties || []).length) winnaar = { ...winnaar, reacties: samen };
+    if (JSON.stringify(samen) !== JSON.stringify(winnaar.reacties || [])) winnaar = { ...winnaar, reacties: samen };
   }
   return winnaar;
 }
@@ -311,6 +319,18 @@ export function maakSectie(doc, categorieId, naam) {
 
 export function maakReactie(auteur, tekst) {
   return { id: nieuwId(), auteur: auteur || "Ik", tekst: String(tekst).trim(), tijd: nu() };
+}
+
+/* Reacties zonder de verwijderde. */
+export const actieveReacties = (t) => (t?.reacties || []).filter((r) => !r.verwijderd);
+
+/* Verwijdert een reactie (wordt een grafsteen). Geeft de verwijderde reactie terug, of null. */
+export function verwijderReactie(t, reactieId) {
+  const r = actieveReacties(t).find((x) => x.id === reactieId);
+  if (!r) return null;
+  t.reacties = t.reacties.map((x) => (x.id === reactieId ? { id: x.id, verwijderd: true, tijd: x.tijd } : x));
+  t.bijgewerkt = nu();
+  return r;
 }
 
 export function zoekCategorie(doc, sleutel) {

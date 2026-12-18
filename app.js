@@ -11,14 +11,14 @@
 
 import {
   leegDocument, normaliseer, samenvoegen, gelijk, nu, nieuwId, isoDag, plusDagen, leesDatum,
-  actieveCategorieen, actieveTaken, actieveSecties, maakCategorie, maakSectie, maakTaak, maakReactie,
+  actieveCategorieen, actieveTaken, actieveSecties, maakCategorie, maakSectie, maakTaak, maakReactie, actieveReacties, verwijderReactie,
   werkTaakBij, verwijderItem, zetTerug, werkvolgorde, KLEUREN,
   actievePersonen, zoekPersoon, maakPersoon, hernoemPersoon, verwijderPersoon,
 } from "./model.js";
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 
-const APP_VERSIE = "1.15.0"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.16.0"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -78,7 +78,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const veiligeKleur = (k) => (/^#[0-9a-fA-F]{6}$/.test(k) ? k : KLEUREN[0]);
 // Nederlandse weergavenamen; _() vertaalt ze bij het tonen.
 const PRIO = { laag: "Laag", normaal: "Normaal", hoog: "Hoog" };
-const STATUS = { open: "Te doen", bezig: "Bezig", klaar: "Afgerond" };
+const STATUS = { open: "Te doen", bezig: "Bezig", wacht: "Wacht op input", klaar: "Afgerond" };
 const SORTEER = { handmatig: "Handmatig", deadline: "Deadline", prioriteit: "Prioriteit", naam: "Naam" };
 const FILTER = { open: "Openstaande taken", alles: "Alle taken", klaar: "Afgeronde taken" };
 
@@ -413,7 +413,7 @@ function berekenGroepen() {
   const z = ui.zoek.trim().toLowerCase();
   if (z) {
     const gevonden = actieveTaken(doc).filter((t) => t.titel.toLowerCase().includes(z) || t.notitie.toLowerCase().includes(z)
-      || t.subtaken.some((s) => s.titel.toLowerCase().includes(z)) || t.reacties.some((r) => r.tekst.toLowerCase().includes(z)));
+      || t.subtaken.some((s) => s.titel.toLowerCase().includes(z)) || actieveReacties(t).some((r) => r.tekst.toLowerCase().includes(z)));
     return [{ sleutel: "zoek", titel: _("Resultaten voor “{zoek}”", { zoek: ui.zoek.trim() }), taken: sorteer(gevonden), nieuw: null, sorteerbaar: false }];
   }
   if (ui.weergave === "start") return [{ sleutel: "start", titel: "", taken: [], nieuw: {}, sorteerbaar: false }];
@@ -440,9 +440,10 @@ function berekenGroepen() {
     const groepen = [
       { sleutel: "cl:bezig", titel: _("Bezig"), kleur: "var(--blauw)", taken: sorteer(scope.filter((t) => status(t) === "bezig")), nieuw: { toegewezen: CLAUDE, status: "bezig" }, sorteerbaar: handmatig },
       { sleutel: "cl:open", titel: _("Te doen"), taken: sorteer(scope.filter((t) => status(t) === "open")), nieuw: { toegewezen: CLAUDE, status: "open" }, sorteerbaar: handmatig },
+      { sleutel: "cl:wacht", titel: _("Wacht op input"), kleur: "var(--paars)", taken: sorteer(scope.filter((t) => status(t) === "wacht")), nieuw: { toegewezen: CLAUDE, status: "wacht" }, sorteerbaar: handmatig, verbergLeeg: true },
     ];
     if (ui.filter !== "open") groepen.push({ sleutel: "cl:klaar", titel: _("Afgerond"), kleur: "var(--groen)", taken: scope.filter((t) => status(t) === "klaar").sort((a, b) => (b.afgerond || "").localeCompare(a.afgerond || "")), nieuw: { toegewezen: CLAUDE, status: "klaar" }, sorteerbaar: false });
-    if (ui.filter === "klaar") return groepen.slice(2);
+    if (ui.filter === "klaar") return groepen.filter((g) => g.sleutel === "cl:klaar");
     return groepen;
   }
 
@@ -768,7 +769,8 @@ function vinkKnop(t, klein = false) {
 function kenmerken(t) {
   const k = [];
   if (t.subtaken.length) k.push(`<span class="kenmerk" title="${_("Subtaken")}">${t.subtaken.filter((s) => s.klaar).length}/${t.subtaken.length}${IC.subtaak}</span>`);
-  if (t.reacties.length) k.push(`<span class="kenmerk" title="${_("Reacties")}">${t.reacties.length}${IC.reactie}</span>`);
+  const nReacties = actieveReacties(t).length;
+  if (nReacties) k.push(`<span class="kenmerk" title="${_("Reacties")}">${nReacties}${IC.reactie}</span>`);
   if (t.notitie) k.push(`<span class="kenmerk" title="${_("Heeft een beschrijving")}">${IC.notitie}</span>`);
   return k.join("");
 }
@@ -836,7 +838,7 @@ function renderKaart(t) {
     t.toegewezen ? avatar(t.toegewezen) : "",
     deadlineHtml(t),
     prioPill(t),
-    t.status === "bezig" ? statusPill(t) : "",
+    t.status === "bezig" || t.status === "wacht" ? statusPill(t) : "",
     metCat ? catPill(t) : "",
     kenmerken(t),
   ].filter(Boolean).join("");
@@ -1062,10 +1064,11 @@ function paneelActiviteit(t) {
   const isIk = (a) => a === "ik" || a === "Ik";
   const items = [
     { tijd: t.aangemaakt, html: `<div class="act-systeem">${IC.plus} ${_("Taak aangemaakt")} · <span title="${tijdstip(t.aangemaakt)}">${relatief(t.aangemaakt)}</span></div>` },
-    ...t.reacties.map((r) => ({
+    ...actieveReacties(t).map((r) => ({
       tijd: r.tijd,
       html: `<div class="act-reactie ${r.auteur === CLAUDE ? "van-claude" : ""}">${avatar(isIk(r.auteur) ? "ik" : r.auteur)}
-        <div class="act-inhoud"><div class="act-kop"><b>${esc(isIk(r.auteur) ? wieNaam("ik") : r.auteur)}</b> <span class="zacht" title="${tijdstip(r.tijd)}">${relatief(r.tijd)}</span></div>
+        <div class="act-inhoud"><div class="act-kop"><b>${esc(isIk(r.auteur) ? wieNaam("ik") : r.auteur)}</b> <span class="zacht" title="${tijdstip(r.tijd)}">${relatief(r.tijd)}</span>
+          <button class="act-weg" data-actie="reactie-weg" data-id="${esc(t.id)}" data-reactie="${esc(r.id)}" title="${_("Reactie verwijderen")}" aria-label="${_("Reactie verwijderen")}">${IC.prullenbak}</button></div>
         <div class="act-tekst">${linkify(esc(r.tekst)).replace(/\n/g, "<br>")}</div></div></div>`,
     })),
   ];
@@ -1116,7 +1119,7 @@ function renderPop() {
       break;
     case "status":
       if (!t) break;
-      html = ["open", "bezig", "klaar"].map((w) => popOptie("zet-status", w, `<span class="pill status-${w}">${_(STATUS[w])}</span>`, t.status === w)).join("");
+      html = ["open", "bezig", "wacht", "klaar"].map((w) => popOptie("zet-status", w, `<span class="pill status-${w}">${_(STATUS[w])}</span>`, t.status === w)).join("");
       break;
     case "categorie":
       if (!t) break;
@@ -1560,6 +1563,18 @@ function maakNieuweSectie(openHouden) {
   wijzig(() => maakSectie(doc, catId, naam), { paneel: false });
 }
 
+/* Verwijderen is direct (zoals bij taken), met "Ongedaan maken": dat zet een kopie terug met een nieuw id,
+   want de grafsteen van het origineel wint bij het synchroniseren altijd. */
+function verwijderReactieMetHerstel(taakId, reactieId) {
+  let weg = null;
+  wijzig(() => { const t = taakVan(taakId); if (t) weg = verwijderReactie(t, reactieId); }, { paneel: true });
+  if (!weg) return;
+  toast(_("Reactie verwijderd."), { label: _("Ongedaan maken"), doe: () => wijzig(() => {
+    const t = taakVan(taakId);
+    if (t) werkTaakBij(t, { reacties: [...t.reacties, { ...maakReactie(weg.auteur, weg.tekst), tijd: weg.tijd }] });
+  }) });
+}
+
 function plaatsReactie() {
   const tekst = ui.reactieTekst.trim();
   const t = ui.open && taakVan(ui.open);
@@ -1928,6 +1943,7 @@ function doeActie(el, e) {
     case "zet-sorteer": ui.pop = null; ui.sorteer = waarde; ls.set(LS.sorteer, waarde); render({ paneel: false }); break;
     case "zet-groep": ui.pop = null; ui.groep = waarde; ls.set(LS.groep, waarde); render({ paneel: false }); break;
     case "plaats-reactie": plaatsReactie(); break;
+    case "reactie-weg": verwijderReactieMetHerstel(el.dataset.id, el.dataset.reactie); break;
     case "sub-vink": {
       const t = taakVan(ui.open);
       if (t) wijzigTaak(t.id, { subtaken: t.subtaken.map((s) => (s.id === el.dataset.sub ? { ...s, klaar: !s.klaar } : s)) });

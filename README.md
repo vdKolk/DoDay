@@ -29,11 +29,19 @@ DoDay is een statische site zonder build-stap. Zet de repository op GitHub en ki
 
 ## Claude koppelen (MCP)
 
-Eenmalig, met Node 18 of nieuwer:
+Eenmalig, met Node 20 of nieuwer. Je hoeft de code niet te downloaden: de MCP-server staat als npm-pakket naast de app.
 
 ```sh
-claude mcp add doday -s user -- node /pad/naar/doday/mcp/server.js
+claude mcp add doday -s user -- npx -y https://vdkolk.github.io/DoDay/doday-mcp.tgz
 ```
+
+Claude Desktop (*Instellingen › Developer › Edit Config*, onder `mcpServers`):
+
+```json
+"doday": { "command": "npx", "args": ["-y", "https://vdkolk.github.io/DoDay/doday-mcp.tgz"] }
+```
+
+`npx` haalt het pakket bij elke start op, dus na een release heb je de nieuwe versie bij de volgende start van Claude. Daarvoor is wel internet nodig. Werk je met een eigen checkout, dan kan ook `node /pad/naar/doday/mcp/server.js`.
 
 Daarna kun je in Claude Code bijvoorbeeld vragen:
 - *“Zet ‘offerte nakijken’ op mijn DoDay-lijst onder Werk, deadline vrijdag.”*
@@ -88,7 +96,7 @@ npm test       # node --test test/*.test.js
 - `app.js` is de interface, `i18n.js` de vertaling (Nederlandse tekst als sleutel, Engelse woordenlijst), `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
 - `mcp/server.js` is de MCP-server (stdio, zonder dependencies), `mcp/brug.js` de lokale brug en `mcp/opslag.js` regelt het bestand met vergrendeling.
 
-**Versies**: het versienummer staat op vier plekken die gelijk moeten blijven (een test bewaakt dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html` en `versie.json`. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij zijn eigen caches en service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat onderin de zijbalk.
+**Versies**: het versienummer staat op vijf plekken die gelijk moeten blijven (tests bewaken dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html`, `versie.json` en `package.json`. Draai daarna `npm run pakket`: dat maakt `doday-mcp.tgz`, de MCP-server als npm-pakket. Een test controleert dat het pakket bij de huidige code hoort. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij zijn eigen caches en service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat onderin de zijbalk.
 
 **Content-Security-Policy**: `index.html` laat alleen scripts uit de eigen map toe (geen inline scripts; wat vóór de eerste weergave moet gebeuren staat in `vooraf.js`) en alleen verbindingen met de eigen site en de brug op 127.0.0.1.
 

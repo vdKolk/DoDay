@@ -15,10 +15,10 @@ import readline from "node:readline";
 import { lees, wijzig, BESTAND, koppelcode } from "./opslag.js";
 import {
   actieveCategorieen, actieveTaken, actieveSecties, zoekCategorie, zoekSectie, maakCategorie, maakSectie, maakTaak,
-  maakReactie, werkTaakBij, verwijderItem, leesDatum, actievePersonen, zoekPersoon, maakPersoon, hernoemPersoon, verwijderPersoon, werkvolgorde, isoDag, nieuwId, nu, PRIORITEITEN, KLEUREN,
+  maakReactie, actieveReacties, verwijderReactie, werkTaakBij, verwijderItem, leesDatum, actievePersonen, zoekPersoon, maakPersoon, hernoemPersoon, verwijderPersoon, werkvolgorde, isoDag, nieuwId, nu, PRIORITEITEN, KLEUREN,
 } from "../model.js";
 
-const SERVER_VERSIE = "1.0.0";
+const SERVER_VERSIE = "1.1.0";
 const PROTOCOL_VERSIES = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const POORT = Number(process.env.DODAY_POORT) || 47730;
 const OPPAKKER = process.env.DODAY_NAAM || "Claude";
@@ -42,7 +42,7 @@ async function zorgVoorBrug() {
 }
 
 /* ---------- weergave van taken voor Claude ---------- */
-const STATUS_TEKST = { open: "open", bezig: "bezig", klaar: "klaar" };
+const STATUS_TEKST = { open: "open", bezig: "bezig", wacht: "wacht op input", klaar: "klaar" };
 
 function catNaam(doc, id, sectieId) {
   if (!id) return "Zonder categorie";
@@ -53,15 +53,17 @@ function catNaam(doc, id, sectieId) {
 const wie = (t) => (t.toegewezen === "ik" ? "gebruiker" : t.toegewezen);
 
 function taakRegel(doc, t) {
-  const delen = [`[${t.id}]`, t.status === "klaar" ? "☑" : t.status === "bezig" ? "◐" : "☐", t.titel];
+  const delen = [`[${t.id}]`, t.status === "klaar" ? "☑" : t.status === "bezig" ? "◐" : t.status === "wacht" ? "⏸" : "☐", t.titel];
   const extra = [catNaam(doc, t.categorieId, t.sectieId)];
   if (t.status === "bezig") extra.push("bezig");
+  if (t.status === "wacht") extra.push("wacht op input");
   if (t.toegewezen) extra.push(`toegewezen: ${wie(t)}`);
   if (t.prioriteit) extra.push(`prio ${t.prioriteit}`);
   if (t.deadline) extra.push(`deadline ${t.deadline}${t.status !== "klaar" && t.deadline < isoDag() ? " (te laat)" : ""}`);
   if (t.subtaken.length) extra.push(`subtaken ${t.subtaken.filter((s) => s.klaar).length}/${t.subtaken.length}`);
   if (t.notitie) extra.push("notitie");
-  if (t.reacties.length) extra.push(`${t.reacties.length} reactie${t.reacties.length === 1 ? "" : "s"}`);
+  const nReacties = actieveReacties(t).length;
+  if (nReacties) extra.push(`${nReacties} reactie${nReacties === 1 ? "" : "s"}`);
   return `${delen.join(" ")}  · ${extra.join(" · ")}`;
 }
 
@@ -79,9 +81,9 @@ function taakDetail(doc, t) {
     for (const s of t.subtaken) r.push(`  ${s.klaar ? "☑" : "☐"} [${s.id}] ${s.titel}`);
   }
   r.push(`Beschrijving:${t.notitie ? "\n" + t.notitie : " (leeg)"}`);
-  if (t.reacties.length) {
+  if (actieveReacties(t).length) {
     r.push("Reacties:");
-    for (const x of t.reacties) r.push(`  ${x.tijd.slice(0, 16).replace("T", " ")} ${x.auteur === "ik" ? "gebruiker" : x.auteur}: ${x.tekst.replace(/\n/g, "\n    ")}`);
+    for (const x of actieveReacties(t)) r.push(`  [${x.id}] ${x.tijd.slice(0, 16).replace("T", " ")} ${x.auteur === "ik" ? "gebruiker" : x.auteur}: ${x.tekst.replace(/\n/g, "\n    ")}`);
   }
   r.push(`Aangemaakt: ${t.aangemaakt} · Bijgewerkt: ${t.bijgewerkt}${t.afgerond ? ` · Afgerond: ${t.afgerond}` : ""}`);
   return r.join("\n");
@@ -164,14 +166,14 @@ const TOOLS = [
   {
     name: "taken_lijst",
     description:
-      "Toont taken uit DoDay, de takenlijst van de gebruiker. Standaard alle openstaande taken (open en bezig), " +
+      "Toont taken uit DoDay, de takenlijst van de gebruiker. Standaard alle openstaande taken (open, bezig en wacht op input), " +
       "in werkvolgorde: te laat/vandaag eerst, dan prioriteit, dan deadline. Gebruik dit om te zien wat er ligt of om een taak te kiezen om op te pakken.",
     inputSchema: {
       type: "object",
       properties: {
         categorie: { type: "string", description: "Alleen taken uit deze categorie (naam of id). 'geen' = zonder categorie." },
         toegewezen: { type: "string", description: `Alleen taken die zijn toegewezen aan 'Claude', 'ik' (de gebruiker), de naam van een persoon, of 'niemand'.` },
-        status: { type: "string", enum: ["openstaand", "open", "bezig", "klaar", "alle"], description: "Standaard 'openstaand' (open + bezig)." },
+        status: { type: "string", enum: ["openstaand", "open", "bezig", "wacht", "klaar", "alle"], description: "Standaard 'openstaand' (open + bezig + wacht). 'wacht' = wacht op input of een actie van iemand anders." },
         zoek: { type: "string", description: "Zoekt in titel en notitie." },
         deadline_tot: { type: "string", description: "Alleen taken met een deadline op of vóór deze datum (bijv. 'vandaag', '+7', '2027-01-31'). Leeg of 'geen' = geen filter." },
         max: { type: "number", description: "Maximum aantal taken (standaard 50)." },
@@ -222,7 +224,7 @@ const TOOLS = [
         notitie_toevoegen: { type: "string", description: "Wordt onder de bestaande notitie gezet." },
         deadline: { type: "string", description: "Nieuwe deadline, of 'geen' om hem te wissen." },
         prioriteit: { type: "string", enum: ["laag", "normaal", "hoog", "geen"] },
-        status: { type: "string", enum: ["open", "bezig", "klaar"] },
+        status: { type: "string", enum: ["open", "bezig", "wacht", "klaar"], description: "'wacht' = wacht op input of een actie van iemand anders." },
         subtaken_toevoegen: { type: "array", items: { type: "string" } },
         subtaken_afvinken: { type: "array", items: { type: "string" }, description: "Ids of titels van subtaken die klaar zijn." },
         subtaken_heropenen: { type: "array", items: { type: "string" }, description: "Ids of titels van subtaken die weer open moeten." },
@@ -263,6 +265,19 @@ const TOOLS = [
       properties: { taak: { type: "string", description: "Id (of uniek begin daarvan) of exacte titel." }, tekst: { type: "string" } },
       required: ["taak", "tekst"],
     },
+  },
+  {
+    name: "reactie_verwijderen",
+    description: "Verwijdert een reactie uit de activiteit van een taak. Het reactie-id staat tussen [ ] bij taak_ophalen. Alleen op verzoek van de gebruiker zelf.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taak: { type: "string", description: "Id (of uniek begin daarvan) of exacte titel." },
+        reacties: { type: "array", items: { type: "string" }, description: "Id's van de reacties die weg moeten. Eén id als tekst mag ook." },
+      },
+      required: ["taak", "reacties"],
+    },
+    annotations: { destructiveHint: true },
   },
   {
     name: "taak_verwijderen",
@@ -479,6 +494,19 @@ const HANDLERS = {
       if (a.resultaat && String(a.resultaat).trim()) velden.reacties = [...taak.reacties, maakReactie(OPPAKKER, `✓ Afgerond: ${String(a.resultaat).trim()}`)];
       werkTaakBij(taak, velden);
       return `Afgevinkt: ${taakRegel(doc, taak)}`;
+    });
+  },
+
+  reactie_verwijderen(a) {
+    const ids = alsLijst(a.reacties).map(String);
+    if (!ids.length) throw new Error("Geef de id's van de reacties.");
+    return wijzig((doc) => {
+      const taak = vindTaak(doc, a.taak);
+      const weg = [], onbekend = [];
+      for (const id of ids) (verwijderReactie(taak, id) ? weg : onbekend).push(id);
+      if (!weg.length) throw new Error(`Geen reactie gevonden met id ${onbekend.join(", ")} bij taak ${taak.id}.`);
+      return [`${weg.length} reactie${weg.length === 1 ? "" : "s"} verwijderd bij "${taak.titel}" (${taak.id}).`,
+        ...(onbekend.length ? [`Niet gevonden: ${onbekend.join(", ")}.`] : [])].join("\n");
     });
   },
 

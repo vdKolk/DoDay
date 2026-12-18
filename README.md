@@ -7,7 +7,8 @@ Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen brow
 - **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**.
 - **Spreadsheet-lijst** waarin je toegewezen persoon, deadline, prioriteit en status direct in de cel aanpast.
 - **Personen** bij wie een taak kan liggen: elk met een eigen weergave in de zijbalk. Toewijzen kan via de kolom *Toegewezen* of door een taak op een persoon te slepen.
-- **Detailpaneel** met beschrijving, subtaken, activiteit en reacties (van jou en van Claude).
+- **Statussen** *Te doen*, *Bezig*, *Wacht op input* (als je op een actie van iemand anders wacht) en *Afgerond*.
+- **Detailpaneel** met beschrijving, subtaken, activiteit en reacties (van jou en van Claude). Een reactie verwijder je met het prullenbakje dat verschijnt als je eroverheen beweegt.
 - **Startpagina** met je taken (binnenkort, te laat, afgerond), categorieën en wat Claude doet.
 - **Slepen**: binnen een sectie of naar een andere sectie, kolom of dag, en naar een categorie in de zijbalk.
 - **Achtergrondfoto's** (of een eigen foto), plus lichte en donkere modus.
@@ -39,7 +40,7 @@ Daarna kun je in Claude Code bijvoorbeeld vragen:
 - *“Pak de volgende taak uit DoDay op.”*
 - *“Werk mijn Claude-taken in DoDay af.”*
 
-Tools: `taken_lijst`, `taak_ophalen`, `taak_toevoegen`, `taak_bijwerken`, `taak_oppakken`, `taak_afronden`, `reactie_plaatsen`, `taak_verwijderen`, `categorieen_lijst`, `categorie_toevoegen`, `categorie_bijwerken`, `categorie_verwijderen`, `personen_lijst`, `persoon_toevoegen`, `persoon_bijwerken`, `persoon_verwijderen`, `koppelcode`.
+Tools: `taken_lijst`, `taak_ophalen`, `taak_toevoegen`, `taak_bijwerken`, `taak_oppakken`, `taak_afronden`, `reactie_plaatsen`, `reactie_verwijderen`, `taak_verwijderen`, `categorieen_lijst`, `categorie_toevoegen`, `categorie_bijwerken`, `categorie_verwijderen`, `personen_lijst`, `persoon_toevoegen`, `persoon_bijwerken`, `persoon_verwijderen`, `koppelcode`.
 
 **Eenmalig koppelen:** vraag Claude *“geef mijn DoDay-koppelcode”* en open de link die je krijgt in de browser waar DoDay draait. De code wordt dan ingevuld. Je kunt hem ook zelf plakken via het menu › *Koppeling met Claude*; hij staat in `~/.doday/koppelcode`.
 

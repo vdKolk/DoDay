@@ -167,6 +167,8 @@ const EN = {
   "Koppelcode nodig": "Pairing code needed",
   "<span class=\"let-op-tekst\">Koppelcode nodig.</span> De brug draait, maar wil eerst de koppelcode zien. Vraag Claude: <i>“geef mijn DoDay-koppelcode”</i> en open de link, of plak de code hieronder.": "<span class=\"let-op-tekst\">Pairing code needed.</span> The bridge is running but wants the pairing code first. Ask Claude: <i>“give me my DoDay pairing code”</i> and open the link, or paste the code below.",
   "Koppelcode": "Pairing code",
+  "Met Node 20 of nieuwer, zonder de code te downloaden. In Claude Code:": "With Node 20 or newer, without downloading the code. In Claude Code:",
+  "Claude Desktop: zet in <i>Instellingen › Developer › Edit Config</i> onder <code>mcpServers</code>:": "Claude Desktop: under <i>Settings › Developer › Edit Config</i>, add to <code>mcpServers</code>:",
   "Wacht op input": "Waiting for input",
   "Reactie verwijderen": "Delete comment",
   "Reactie verwijderd.": "Comment deleted.",

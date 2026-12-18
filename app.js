@@ -18,7 +18,7 @@ import {
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 
-const APP_VERSIE = "1.16.0"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.17.0"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -1589,6 +1589,9 @@ function plaatsReactie() {
   if (scroll) scroll.scrollTop = scroll.scrollHeight;
 }
 
+/* De MCP-server staat als npm-pakket naast de app (zie scripts/pakket.mjs), dus altijd dezelfde versie. */
+const pakketUrl = () => new URL("doday-mcp.tgz", location.href.split("#")[0]).href;
+
 function toonKoppeling() {
   const st = koppeling.status;
   const statusTekst = {
@@ -1604,7 +1607,10 @@ function toonKoppeling() {
     tekst: `<p>${statusTekst}</p>
       <p>${_("Je taken staan in deze browser. Via de koppeling kan Claude (Claude Code) taken toevoegen, opzoeken, oppakken, afvinken en reacties plaatsen. Zolang DoDay open staat zie je dat binnen een paar seconden terug. Wat Claude doet terwijl DoDay dicht is, komt binnen zodra je de pagina weer opent.")}</p>
       <h3>${_("Eenmalig instellen")}</h3>
-      <pre><code>claude mcp add doday -s user -- node ${_("/pad/naar")}/doday/mcp/server.js</code></pre>
+      <p>${_("Met Node 20 of nieuwer, zonder de code te downloaden. In Claude Code:")}</p>
+      <pre><code>claude mcp add doday -s user -- npx -y ${esc(pakketUrl())}</code></pre>
+      <p class="zacht">${_("Claude Desktop: zet in <i>Instellingen › Developer › Edit Config</i> onder <code>mcpServers</code>:")}</p>
+      <pre><code>"doday": { "command": "npx", "args": ["-y", "${esc(pakketUrl())}"] }</code></pre>
       <p class="zacht">${_("Vraag daarna bijvoorbeeld: <i>“zet ‘offerte nakijken’ op mijn DoDay-lijst onder Werk, deadline vrijdag”</i>, <i>“pak de volgende taak uit DoDay op”</i> of <i>“werk mijn Claude-taken in DoDay af”</i>.")}</p>
       <div class="dialoog-velden">
         <label for="dlgKoppeling">${_("Koppeling")}</label>

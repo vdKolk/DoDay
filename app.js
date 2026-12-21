@@ -19,7 +19,7 @@ import {
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExporteerbaar, FoutWachtwoord } from "./kluis.js";
 
-const APP_VERSIE = "1.18.0"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.19.0"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -80,7 +80,7 @@ const veiligeKleur = (k) => (/^#[0-9a-fA-F]{6}$/.test(k) ? k : KLEUREN[0]);
 // Nederlandse weergavenamen; _() vertaalt ze bij het tonen.
 const PRIO = { laag: "Laag", normaal: "Normaal", hoog: "Hoog" };
 const STATUS = { open: "Te doen", bezig: "Bezig", wacht: "Wacht op input", klaar: "Afgerond" };
-const SORTEER = { handmatig: "Handmatig", deadline: "Deadline", prioriteit: "Prioriteit", naam: "Naam" };
+const SORTEER = { handmatig: "Handmatig", deadline: "Deadline", prioriteit: "Prioriteit", naam: "Naam", nieuwste: "Nieuwste eerst", oudste: "Oudste eerst" };
 const FILTER = { open: "Openstaande taken", alles: "Alle taken", klaar: "Afgeronde taken" };
 
 const mijnNaam = () => (ls.get(LS.naam, "") || "").trim();
@@ -583,6 +583,8 @@ function sorteer(lijst) {
     deadline: (a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999") || a.volgorde - b.volgorde,
     prioriteit: (a, b) => prioRang(a) - prioRang(b) || a.volgorde - b.volgorde,
     naam: (a, b) => a.titel.localeCompare(b.titel, "nl", { sensitivity: "base" }),
+    nieuwste: (a, b) => b.aangemaakt.localeCompare(a.aangemaakt) || (a.id < b.id ? -1 : 1),
+    oudste: (a, b) => a.aangemaakt.localeCompare(b.aangemaakt) || (a.id < b.id ? -1 : 1),
   }[ui.sorteer] || ((a, b) => a.volgorde - b.volgorde);
   return lijst.sort((a, b) => basis(a, b) || verder(a, b));
 }

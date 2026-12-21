@@ -71,6 +71,8 @@ const EN = {
   "Deadline": "Due date",
   "Prioriteit": "Priority",
   "Naam": "Name",
+  "Nieuwste eerst": "Newest first",
+  "Oudste eerst": "Oldest first",
   "Openstaande taken": "Incomplete tasks",
   "Alle taken": "All tasks",
   "Afgeronde taken": "Completed tasks",

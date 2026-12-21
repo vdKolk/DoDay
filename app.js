@@ -21,7 +21,7 @@ import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExport
 import { IC } from "./iconen.js";
 import { idbGet, idbPut, idbWeg, kanaal, opslag, versleutelingAan, Vergrendeld, metSlot, ontsleutelRecord, leesOpgeslagen } from "./browseropslag.js";
 
-const APP_VERSIE = "1.12.20"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.12.21"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -1062,14 +1062,15 @@ function renderKalender() {
 
 /* ---------- Start ---------- */
 function renderStart() {
-  const taken = actieveTaken(doc).filter(inMijn);
+  const alle = actieveTaken(doc);
+  const taken = alle.filter(inMijn); // lijsten en tellingen zonder verborgen categorieën…
   const open = taken.filter((t) => t.status !== "klaar");
   const v = isoDag();
   const nuDatum = new Date();
   const uur = nuDatum.getHours();
   const groet = _(uur < 6 ? "Goedenacht" : uur < 12 ? "Goedemorgen" : uur < 18 ? "Goedemiddag" : "Goedenavond");
   const maandag = plusDagen(v, -((nuDatum.getDay() + 6) % 7));
-  const dezeWeek = taken.filter((t) => t.status === "klaar" && t.afgerond && isoDag(new Date(t.afgerond)) >= maandag).length;
+  const dezeWeek = alle.filter((t) => t.status === "klaar" && t.afgerond && isoDag(new Date(t.afgerond)) >= maandag).length;
   const laat = open.filter((t) => t.deadline && t.deadline < v);
   const bezig = open.filter((t) => t.status === "bezig");
 

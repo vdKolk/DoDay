@@ -4,7 +4,7 @@ Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen brow
 
 ## Functies
 
-- **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**. Een categorie kun je **verbergen in Mijn taken** (via de puntjes naast de categorie): de taken staan dan niet in *Mijn taken* en op *Start*, alleen als je de categorie zelf opent.
+- **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**. Een categorie kun je **verbergen in Mijn taken** (via de puntjes naast de categorie): de taken staan dan niet in *Mijn taken* en in de lijsten op *Start*, alleen als je de categorie zelf opent. In *afgerond deze week* tellen ze wel mee.
 - **Spreadsheet-lijst** waarin je toegewezen persoon, deadline, prioriteit en status direct in de cel aanpast.
 - **Personen** bij wie een taak kan liggen: elk met een eigen weergave en een eigen kleur (via de puntjes naast de naam). Toewijzen kan via de kolom *Toegewezen* of door een taak op een persoon te slepen.
 - **Statussen** *Te doen*, *Bezig*, *Wacht op input* (als je op een actie van iemand anders wacht) en *Afgerond*.

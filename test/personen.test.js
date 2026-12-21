@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { leegDocument, maakTaak, maakPersoon, hernoemPersoon, verwijderPersoon, actievePersonen, samenvoegen, normaliseer, zetTerug } from "../model.js";
+import { leegDocument, maakCategorie, maakTaak, maakPersoon, hernoemPersoon, verwijderPersoon, actievePersonen, samenvoegen, normaliseer, zetTerug } from "../model.js";
 
 test("personen: aanmaken, dubbele naam geeft dezelfde persoon terug", () => {
   const d = leegDocument();
@@ -42,6 +42,22 @@ test("personen: samenvoegen, normaliseren en terugzetten nemen personen mee", ()
   assert.deepEqual(actievePersonen(terug).map((p) => p.naam), ["Barry"]);
 });
 
+test("kleur per persoon en verbergen in Mijn taken: blijven bewaard, ongeldige waarden vallen weg", () => {
+  const d = leegDocument();
+  const p = maakPersoon(d, "Ada");
+  const c = maakCategorie(d, "Lijstje");
+  p.kleur = "#DB2777";
+  c.verbergInMijn = true;
+  const n = normaliseer(JSON.parse(JSON.stringify(d)));
+  assert.equal(n.personen[0].kleur, "#DB2777");
+  assert.equal(n.categorieen[0].verbergInMijn, true);
+  const fout = normaliseer({ personen: [{ ...p, kleur: "rood" }], categorieen: [{ ...c, verbergInMijn: "ja" }] });
+  assert.equal("kleur" in fout.personen[0], false, "geen hex-kleur: valt weg");
+  assert.equal("verbergInMijn" in fout.categorieen[0], false, "alleen true telt");
+  const zonder = normaliseer({ taken: [], personen: [{ id: p.id, naam: "Ada" }] });
+  assert.equal("kleur" in zonder.personen[0], false, "zonder kleur blijft het veld weg (oude documenten veranderen niet)");
+});
+
 test("MCP: personen beheren en taken aan een persoon toewijzen", async () => {
   const map = fs.mkdtempSync(path.join(os.tmpdir(), "doday-test-"));
   const p = spawn(process.execPath, ["mcp/server.js"], { env: { ...process.env, DODAY_MAP: map, DODAY_GEEN_BRUG: "1" } });
@@ -64,8 +80,19 @@ test("MCP: personen beheren en taken aan een persoon toewijzen", async () => {
     assert.match(r.tekst, /Louise: 2 openstaand/);
     r = await tool("taken_lijst", { toegewezen: "LOUISE" });
     assert.match(r.tekst, /2 taken/);
+    r = await tool("persoon_bijwerken", { persoon: "Louise", kleur: "#DB2777" });
+    assert.match(r.tekst, /Louise \(#DB2777\)/);
+    r = await tool("persoon_bijwerken", { persoon: "Louise", kleur: "roze" });
+    assert.equal(r.fout, true);
     r = await tool("persoon_bijwerken", { persoon: "Louise", naam: "Louise Backlund" });
-    assert.match(r.tekst, /Louise Backlund/);
+    assert.match(r.tekst, /Louise Backlund \(#DB2777\)/, "kleur blijft bij hernoemen");
+    r = await tool("categorie_toevoegen", { naam: "Lijstje" });
+    r = await tool("categorie_bijwerken", { categorie: "Lijstje", verbergen_in_mijn_taken: true });
+    assert.match(r.tekst, /verborgen in Mijn taken/);
+    r = await tool("categorieen_lijst");
+    assert.match(r.tekst, /Lijstje \(#[0-9A-Fa-f]{6}\) · verborgen in Mijn taken/);
+    r = await tool("categorie_bijwerken", { categorie: "Lijstje", verbergen_in_mijn_taken: false });
+    assert.doesNotMatch(r.tekst, /verborgen/);
     r = await tool("taken_lijst", { toegewezen: "Louise Backlund" });
     assert.match(r.tekst, /2 taken/);
     r = await tool("persoon_verwijderen", { persoon: "Louise Backlund" });

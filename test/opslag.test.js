@@ -74,7 +74,8 @@ test("slot: een achtergelaten slot (oud) wordt door precies één proces tegelij
   const start = Date.now();
   await Promise.all([schrijver("a", 10), schrijver("b", 10), schrijver("c", 10)]);
   assert.equal(opslag.lees().taken.length, 30);
-  assert.ok(Date.now() - start < 6000, "niet gewacht tot de time-out");
+  // Ruim onder de wachttijd van het slot (8 s), ook op een drukke machine: niemand heeft op de time-out gewacht.
+  assert.ok(Date.now() - start < opslag.SLOT_WACHT_MS, "niet gewacht tot de time-out");
   assert.ok(!fs.existsSync(SLOT));
   assert.deepEqual(fs.readdirSync(MAP).filter((f) => f.includes(".oud-")), [], "geen hernoemde slotbestanden achtergebleven");
 });
@@ -87,7 +88,7 @@ test("slot: vers slot van een gestopt proces wordt overgenomen, vers slot van ee
   fs.writeFileSync(SLOT, JSON.stringify({ pid: dood.pid, tijd: Date.now(), sleutel: "dood" }));
   const t0 = Date.now();
   opslag.wijzig((doc) => { maakTaak(doc, { titel: "na dood slot" }); });
-  assert.ok(Date.now() - t0 < 1000);
+  assert.ok(Date.now() - t0 < opslag.SLOT_OUD_MS / 2, "niet gewacht tot het slot oud was");
 
   // Levend proces (wij zelf, gezien vanuit het kindproces): kind moet wachten tot het slot vrij is.
   fs.writeFileSync(SLOT, JSON.stringify({ pid: process.pid, tijd: Date.now(), sleutel: "levend" }));

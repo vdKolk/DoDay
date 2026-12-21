@@ -18,7 +18,7 @@ import {
   maakReactie, actieveReacties, verwijderReactie, werkTaakBij, verwijderItem, leesDatum, actievePersonen, zoekPersoon, maakPersoon, hernoemPersoon, verwijderPersoon, werkvolgorde, isoDag, nieuwId, nu, PRIORITEITEN, KLEUREN,
 } from "../model.js";
 
-const SERVER_VERSIE = "1.1.0";
+const SERVER_VERSIE = "1.2.0";
 const PROTOCOL_VERSIES = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const POORT = Number(process.env.DODAY_POORT) || 47730;
 const OPPAKKER = process.env.DODAY_NAAM || "Claude";
@@ -302,10 +302,13 @@ const TOOLS = [
   },
   {
     name: "categorie_bijwerken",
-    description: "Hernoemt een categorie of geeft hem een andere kleur.",
+    description: "Hernoemt een categorie, geeft hem een andere kleur, of verbergt hem in Mijn taken in de app.",
     inputSchema: {
       type: "object",
-      properties: { categorie: { type: "string", description: "Naam of id." }, naam: { type: "string" }, kleur: { type: "string" } },
+      properties: {
+        categorie: { type: "string", description: "Naam of id." }, naam: { type: "string" }, kleur: { type: "string" },
+        verbergen_in_mijn_taken: { type: "boolean", description: "true = de taken van deze categorie staan niet in Mijn taken en op Start; alleen als je de categorie opent." },
+      },
       required: ["categorie"],
     },
   },
@@ -332,11 +335,15 @@ const TOOLS = [
   },
   {
     name: "persoon_bijwerken",
-    description: "Geeft een persoon een andere naam; taken die bij die persoon liggen gaan mee.",
+    description: "Geeft een persoon een andere naam en/of kleur; taken die bij die persoon liggen gaan mee.",
     inputSchema: {
       type: "object",
-      properties: { persoon: { type: "string", description: "Naam of id." }, naam: { type: "string", description: "Nieuwe naam." } },
-      required: ["persoon", "naam"],
+      properties: {
+        persoon: { type: "string", description: "Naam of id." },
+        naam: { type: "string", description: "Nieuwe naam." },
+        kleur: { type: "string", description: `Hex-kleur van de avatar, bijv. ${KLEUREN.slice(0, 3).join(", ")}.` },
+      },
+      required: ["persoon"],
     },
   },
   {
@@ -530,14 +537,14 @@ const HANDLERS = {
   categorieen_lijst() {
     const doc = lees();
     const taken = actieveTaken(doc);
-    const regel = (naam, id, kleur) => {
+    const regel = (naam, id, kleur, verborgen = false) => {
       const inCat = taken.filter((t) => t.categorieId === id);
       const open = inCat.filter((t) => t.status !== "klaar").length;
-      return `${id ? `[${id}] ` : ""}${naam}${kleur ? ` (${kleur})` : ""}: ${open} openstaand, ${inCat.length - open} afgerond`;
+      return `${id ? `[${id}] ` : ""}${naam}${kleur ? ` (${kleur})` : ""}${verborgen ? " · verborgen in Mijn taken" : ""}: ${open} openstaand, ${inCat.length - open} afgerond`;
     };
     const regels = actieveCategorieen(doc).flatMap((c) => {
       const secties = actieveSecties(doc, c.id);
-      return [regel(c.naam, c.id, c.kleur), ...(secties.length ? [`    secties: ${secties.map((x) => x.naam).join(", ")}`] : [])];
+      return [regel(c.naam, c.id, c.kleur, c.verbergInMijn), ...(secties.length ? [`    secties: ${secties.map((x) => x.naam).join(", ")}`] : [])];
     });
     if (taken.some((t) => !t.categorieId)) regels.push(regel("Zonder categorie", null));
     return regels.length ? regels.join("\n") : "Nog geen categorieën.";
@@ -562,8 +569,10 @@ const HANDLERS = {
         if (!/^#[0-9a-fA-F]{6}$/.test(a.kleur)) throw new Error("Kleur moet een hex-kleur zijn, bijv. #2563EB.");
         c.kleur = a.kleur;
       }
+      if (a.verbergen_in_mijn_taken === true) c.verbergInMijn = true;
+      if (a.verbergen_in_mijn_taken === false) delete c.verbergInMijn;
       c.bijgewerkt = nu();
-      return `Categorie bijgewerkt: [${c.id}] ${c.naam} (${c.kleur})`;
+      return `Categorie bijgewerkt: [${c.id}] ${c.naam} (${c.kleur})${c.verbergInMijn ? " · verborgen in Mijn taken" : ""}`;
     });
   },
 
@@ -589,7 +598,7 @@ const PERSONEN_HANDLERS = {
     const open = actieveTaken(doc).filter((t) => t.status !== "klaar");
     const regels = actievePersonen(doc).map((p) => {
       const n = open.filter((t) => t.toegewezen === p.naam).length;
-      return `[${p.id}] ${p.naam}: ${n} openstaand`;
+      return `[${p.id}] ${p.naam}${p.kleur ? ` (${p.kleur})` : ""}: ${n} openstaand`;
     });
     return regels.length ? regels.join("\n") : "Nog geen personen.";
   },
@@ -603,14 +612,19 @@ const PERSONEN_HANDLERS = {
     });
   },
   persoon_bijwerken(a) {
-    if (!a.naam || !String(a.naam).trim()) throw new Error("Geef een nieuwe naam op.");
+    const nieuweNaam = a.naam && String(a.naam).trim();
+    if (!nieuweNaam && !a.kleur) throw new Error("Geef een nieuwe naam of kleur op.");
+    if (a.kleur && !/^#[0-9a-fA-F]{6}$/.test(a.kleur)) throw new Error("Kleur moet een hex-kleur zijn, bijv. #2563EB.");
     return wijzig((doc) => {
       const p = zoekPersoon(doc, a.persoon);
       if (!p) throw new Error(`Persoon "${a.persoon}" bestaat niet.`);
-      const ander = zoekPersoon(doc, a.naam);
-      if (ander && ander.id !== p.id) throw new Error(`Er bestaat al een persoon "${ander.naam}".`);
-      hernoemPersoon(doc, p.id, a.naam);
-      return `Persoon bijgewerkt: [${p.id}] ${p.naam}`;
+      if (nieuweNaam) {
+        const ander = zoekPersoon(doc, nieuweNaam);
+        if (ander && ander.id !== p.id) throw new Error(`Er bestaat al een persoon "${ander.naam}".`);
+        hernoemPersoon(doc, p.id, nieuweNaam);
+      }
+      if (a.kleur) { p.kleur = a.kleur; p.bijgewerkt = new Date().toISOString(); }
+      return `Persoon bijgewerkt: [${p.id}] ${p.naam}${p.kleur ? ` (${p.kleur})` : ""}`;
     });
   },
   persoon_verwijderen(a) {

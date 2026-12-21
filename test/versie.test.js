@@ -24,3 +24,23 @@ test("index.html: CSP aanwezig en geen inline scripts", () => {
   for (const [, attrs] of html.matchAll(/<script([^>]*)>/g)) assert.match(attrs, /\ssrc="/, "inline script: " + attrs);
   assert.ok(html.indexOf('name="doday-versie"') < html.indexOf('src="vooraf.js"'), "versie-meta vóór vooraf.js");
 });
+
+test("elke module die de app laadt, staat in de offline-cache en wordt bij een nieuwe versie vers opgehaald", () => {
+  const app = lees("app.js");
+  const sw = lees("sw.js");
+  const vers = app.match(/const APP_BESTANDEN = \[([^\]]+)\]/)[1];
+  const modules = new Set();
+  const zoek = (bestand) => {
+    for (const [, m] of lees(bestand).matchAll(/^import [^;]*? from "\.\/([^"]+)";/gm)) {
+      if (modules.has(m)) continue;
+      modules.add(m);
+      zoek(m);
+    }
+  };
+  zoek("app.js");
+  assert.ok(modules.size >= 5, "app.js importeert modules");
+  for (const m of modules) {
+    assert.ok(sw.includes(`"${m}"`), `${m} ontbreekt in de precache van sw.js`);
+    assert.ok(vers.includes(`"${m}"`), `${m} ontbreekt in APP_BESTANDEN in app.js`);
+  }
+});

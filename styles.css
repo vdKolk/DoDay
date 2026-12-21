@@ -196,9 +196,9 @@ input, select, textarea { font: inherit; color: inherit; }
 .topknop { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 6px; color: var(--chrome-zacht); }
 .topknop:hover { background: var(--chrome-hover); color: var(--chrome-tekst); }
 .brand { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 0 4px; }
-.brand-mark { width: 26px; height: 26px; display: block; filter: drop-shadow(0 1px 3px rgba(0,0,0,.3)); }
+.brand-mark { width: 26px; height: 26px; display: block; }
 .brand-title { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
-.brand-title span { background: linear-gradient(90deg, #FDE68A, #FB923C); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.brand-title span { color: #FBBF24; }
 .nieuw-knop {
   display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 14px 0 10px; border-radius: 999px; margin-left: 10px;
   border: 1px solid var(--chrome-rand); background: rgba(255,255,255,.06); font-size: 13px; font-weight: 500;
@@ -216,21 +216,32 @@ input, select, textarea { font: inherit; color: inherit; }
 .zoekveld kbd { color: var(--chrome-zacht); border-color: var(--chrome-rand); }
 .zoekveld:focus-within kbd { display: none; }
 .topbar-acties { display: flex; align-items: center; gap: 6px; }
-.koppeling {
-  display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; border-radius: 999px;
-  font-size: 12.5px; color: var(--chrome-zacht);
+/* Eén statusknop rechtsboven: groen stipje als alles goed is, oranje met een korte tekst als er iets aandacht vraagt. */
+.status-knop {
+  display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px; border-radius: 999px;
+  font-size: 12.5px; color: var(--chrome-zacht); white-space: nowrap;
 }
-.koppeling:hover { background: var(--chrome-hover); color: var(--chrome-tekst); }
+.status-knop:hover { background: var(--chrome-hover); color: var(--chrome-tekst); }
+.status-knop.ok .stip { background: #4ADE80; }
+.status-knop.bezig .stip { background: #8A8B8D; }
+.status-knop.let-op { color: #FCD34D; background: rgba(251,191,36,.12); }
+.status-knop.let-op .stip { background: #FBBF24; box-shadow: 0 0 0 3px rgba(251,191,36,.22); }
+.pop-status-lijst { min-width: 300px; }
+.status-rij { display: flex; align-items: center; gap: 11px; width: 100%; text-align: left; padding: 8px; border-radius: 8px; }
+.status-rij:hover { background: var(--hover); }
+.status-icoon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0; background: var(--hover); color: var(--tekst-zacht); }
+.status-icoon svg { width: 16px; height: 16px; }
+.status-icoon.ok { background: rgba(34,197,94,.14); color: var(--groen); }
+.status-icoon.let-op { background: rgba(251,191,36,.18); color: var(--oranje); }
+.status-tekst { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; font-size: 13.5px; }
+.status-tekst b { font-weight: 600; }
+.status-tekst .zacht { font-size: 12px; }
+.status-actie { font-size: 12.5px; font-weight: 500; color: var(--accent); padding-left: 8px; }
+.cat-verborgen { display: inline-flex; color: var(--chrome-zacht); opacity: .7; margin-left: 2px; }
+.cat-verborgen svg { width: 13px; height: 13px; }
 .stip { width: 7px; height: 7px; border-radius: 50%; background: #8A8B8D; flex-shrink: 0; }
 .koppeling-verbonden .stip { background: #4ADE80; box-shadow: 0 0 0 3px rgba(74,222,128,.2); }
 .koppeling-onbekend .stip, .koppeling-code .stip { background: #FBBF24; }
-.backup-indicator { white-space: nowrap; height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; font-weight: 500; }
-.backup-indicator.ok { color: #86EFAC; background: rgba(74,222,128,.12); }
-.backup-indicator.let-op { color: #FCD34D; background: rgba(251,191,36,.16); }
-.backup-indicator:hover { filter: brightness(1.15); }
-.beveiliging-indicator { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; height: 28px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; font-weight: 500; color: #FCA5A5; background: rgba(248,113,113,.15); }
-.beveiliging-indicator svg { width: 14px; height: 14px; }
-.beveiliging-indicator:hover { filter: brightness(1.15); }
 .top-avatar { display: inline-flex; padding: 2px; border-radius: 50%; }
 .top-avatar:hover { box-shadow: 0 0 0 2px var(--chrome-actief); }
 
@@ -799,7 +810,7 @@ html:not(.geen-intro) body { overflow: hidden; }
 .in-vink { stroke-dasharray: 80; stroke-dashoffset: 80; animation: intro-teken .6s 1s cubic-bezier(.6,0,.2,1) both; }
 .intro-woord { position: relative; font-size: 50px; font-weight: 800; letter-spacing: -0.03em; color: #fff; line-height: 1; }
 .intro-woord span { display: inline-block; animation: intro-letter .6s calc(1.2s + var(--i) * .06s) cubic-bezier(.2,1.3,.4,1) both; }
-.intro-woord .dag { background: linear-gradient(180deg, #FEF3C7, #FB923C); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.intro-woord .dag { color: #FBBF24; }
 html:not([lang="en"]) .alleen-en, html[lang="en"] .alleen-nl { display: none; }
 .intro-tag { position: relative; color: rgba(255,255,255,.78); font-size: 16px; letter-spacing: .01em; animation: intro-op .7s 1.6s ease-out both; }
 @keyframes intro-sterren { to { opacity: 0; } }

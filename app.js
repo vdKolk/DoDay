@@ -18,8 +18,10 @@ import {
 // _() vertaalt een Nederlandse tekst naar de gekozen taal (gettext-stijl; t is hier al de gebruikelijke naam voor een taak).
 import { t as _, tn as _n, taal, taalKeuze, zetTaal, namen, locale } from "./i18n.js";
 import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExporteerbaar, FoutWachtwoord } from "./kluis.js";
+import { IC } from "./iconen.js";
+import { idbGet, idbPut, idbWeg, kanaal, opslag, versleutelingAan, Vergrendeld, metSlot, ontsleutelRecord, leesOpgeslagen } from "./browseropslag.js";
 
-const APP_VERSIE = "1.19.0"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.12.20"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -89,7 +91,13 @@ function initialen(naam) {
   const delen = String(naam).trim().split(/\s+/).filter(Boolean);
   return ((delen[0]?.[0] || "?") + (delen.length > 1 ? delen.at(-1)[0] : "")).toUpperCase();
 }
-function avatarKleur(naam) { let h = 0; for (const c of String(naam)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return KLEUREN[h % KLEUREN.length]; }
+function standaardKleur(naam) { let h = 0; for (const c of String(naam)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return KLEUREN[h % KLEUREN.length]; }
+/* Een persoon kan een eigen kleur hebben; anders volgt de kleur vast uit de naam. */
+function avatarKleur(naam) {
+  const n = String(naam).trim().toLowerCase();
+  const p = (doc.personen || []).find((x) => !x.verwijderd && x.kleur && x.naam.toLowerCase() === n);
+  return p ? p.kleur : standaardKleur(naam);
+}
 function avatar(wie, groot = false) {
   const k = groot ? " groot" : "";
   if (!wie) return `<span class="avatar leeg${k}" aria-hidden="true">${IC.persoon}</span>`;
@@ -167,87 +175,6 @@ const naamVan = (soort, id) => (soort === "cat" ? catVan(id) : soort === "persoo
 const effCat = (t) => (catVan(t.categorieId) ? t.categorieId : null);
 function effSectie(t) { const c = effCat(t); const s = sectieVan(t.sectieId); return c && s && s.categorieId === c ? s.id : null; }
 
-const IC = {
-  vink: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  plus: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  pijl: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  links: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 4L6 8l4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  omlaag: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  kruis: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  dicht: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l4 4-4 4M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  slotOpen: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-  prullenbak: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  puntjes: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="12.5" cy="8" r="1.3" fill="currentColor"/></svg>',
-  lijst: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 4h8M5.5 8h8M5.5 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="2.6" cy="4" r="1" fill="currentColor"/><circle cx="2.6" cy="8" r="1" fill="currentColor"/><circle cx="2.6" cy="12" r="1" fill="currentColor"/></svg>',
-  bord: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.5" width="3.6" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="6.2" y="2.5" width="3.6" height="7.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="10.6" y="2.5" width="3.6" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
-  kalender: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2 6.5h12M5.5 1.8v2.4M10.5 1.8v2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-  huis: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.2L8 2.8l5.5 4.4V13a.7.7 0 01-.7.7H9.6V10H6.4v3.7H3.2a.7.7 0 01-.7-.7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
-  rondje: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 8.2l1.8 1.8 3.3-3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  zoek: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.3 10.3l3.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-  menu: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  notitie: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-  subtaak: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v6.5a2 2 0 002 2h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="11.5" cy="11" r="2" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
-  reactie: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10a1 1 0 011 1v6a1 1 0 01-1 1H7l-3 2.5V11.5H3a1 1 0 01-1-1v-6a1 1 0 011-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
-  greep: '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="6" cy="4" r="1.1"/><circle cx="10" cy="4" r="1.1"/><circle cx="6" cy="8" r="1.1"/><circle cx="10" cy="8" r="1.1"/><circle cx="6" cy="12" r="1.1"/><circle cx="10" cy="12" r="1.1"/></g></svg>',
-  claude: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.3 4.1 4.3.1-3.5 2.5 1.3 4.1L8 10.1l-3.4 2.5 1.3-4.1L2.4 6l4.3-.1z" fill="currentColor"/></svg>',
-  persoon: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.8" r="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 13.5c.6-2.4 2.6-3.8 5-3.8s4.4 1.4 5 3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-  filter: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11L9.3 8.6v4l-2.6 1.2V8.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
-  sorteer: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5v11M2.5 11L5 13.5 7.5 11M11 13.5v-11M8.5 5L11 2.5 13.5 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  groep: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="2" y="9.5" width="12" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
-};
-
-/* ================= Opslag (IndexedDB) ================= */
-let dbBelofte;
-function db() {
-  dbBelofte ??= new Promise((ok, fout) => {
-    const r = indexedDB.open("doday", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("data");
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => fout(r.error);
-  });
-  return dbBelofte;
-}
-async function idbGet(sleutel) {
-  const d = await db();
-  return new Promise((ok, fout) => { const r = d.transaction("data").objectStore("data").get(sleutel); r.onsuccess = () => ok(r.result); r.onerror = () => fout(r.error); });
-}
-async function idbPut(sleutel, waarde) {
-  const d = await db();
-  return new Promise((ok, fout) => { const tx = d.transaction("data", "readwrite"); tx.objectStore("data").put(waarde, sleutel); tx.oncomplete = () => ok(); tx.onerror = () => fout(tx.error); });
-}
-async function idbWeg(sleutel) {
-  const d = await db();
-  return new Promise((ok, fout) => { const tx = d.transaction("data", "readwrite"); tx.objectStore("data").delete(sleutel); tx.oncomplete = () => ok(); tx.onerror = () => fout(tx.error); });
-}
-const kanaal = "BroadcastChannel" in window ? new BroadcastChannel("doday") : null;
-
-/* Versleuteling (zie kluis.js). Of het document versleuteld is, volgt uit wat er opgeslagen staat; de
-   sleutel van dit apparaat staat onder "apparaatsleutel" (niet exporteerbaar). */
-const opslag = { sleutel: null, kluis: null, vergrendeld: false };
-const versleutelingAan = () => !!opslag.kluis;
-class Vergrendeld extends Error {}
-
-/* Eén schrijver tegelijk, over alle tabbladen heen (ontsleutelen kan niet binnen één IndexedDB-transactie). */
-const metSlot = (fn) => (navigator.locks ? navigator.locks.request("doday-opslag", fn) : fn());
-
-async function ontsleutelRecord(r) {
-  opslag.kluis = r.kluis;
-  for (const vers of [false, true]) {
-    if (vers || !opslag.sleutel) opslag.sleutel = (await idbGet("apparaatsleutel").catch(() => null)) || null;
-    if (!opslag.sleutel) throw new Vergrendeld();
-    try { return await ontsleutel(opslag.sleutel, r); } catch (e) { if (!(e instanceof FoutWachtwoord)) throw e; }
-  }
-  throw new Vergrendeld();
-}
-
-/* Het opgeslagen document, ontsleuteld als dat nodig is (null als er niets staat). */
-async function leesOpgeslagen() {
-  const r = await idbGet("document");
-  if (!r) { opslag.kluis = null; return null; }
-  if (isVersleuteld(r)) return ontsleutelRecord(r);
-  opslag.kluis = null;
-  return r;
-}
 
 /* Lezen, samenvoegen en schrijven onder één slot: zo overschrijven twee tabbladen elkaars werk nooit. */
 async function bewaar() {
@@ -589,13 +516,16 @@ function sorteer(lijst) {
   return lijst.sort((a, b) => basis(a, b) || verder(a, b));
 }
 
+/* Categorieën kunnen verborgen zijn in Mijn taken (en op Start); ze blijven te zien als je ze zelf opent. */
+const inMijn = (t) => !catVan(effCat(t))?.verbergInMijn;
+
 function scopeTaken() {
   const taken = actieveTaken(doc);
   if (ui.weergave === "claude") return taken.filter((t) => t.toegewezen === CLAUDE);
   if (ui.weergave === "geen") return taken.filter((t) => !effCat(t));
   if (isCatWeergave()) return taken.filter((t) => effCat(t) === huidigeCatId());
   if (isPersoonWeergave()) return taken.filter((t) => t.toegewezen === huidigePersoon()?.naam);
-  return taken;
+  return taken.filter(inMijn);
 }
 function scopeNieuw() {
   if (ui.weergave === "claude") return { toegewezen: CLAUDE };
@@ -677,6 +607,7 @@ function categorieGroepen(scope, handmatig) {
   const zonder = scope.filter((t) => !effCat(t));
   if (zonder.length || !cats.length) groepen.push({ sleutel: "c:", titel: _("Zonder categorie"), taken: sorteer(zonder.filter(zichtbaar)), nieuw: { categorieId: null }, sorteerbaar: handmatig });
   for (const c of cats) {
+    if (c.verbergInMijn && ui.weergave === "mijn") continue; // verborgen categorie: ook geen lege groep
     groepen.push({ sleutel: `c:${c.id}`, titel: c.naam, kleur: veiligeKleur(c.kleur), cat: c, taken: sorteer(scope.filter((t) => effCat(t) === c.id && zichtbaar(t))), nieuw: { categorieId: c.id }, sorteerbaar: handmatig });
   }
   return groepen;
@@ -761,20 +692,49 @@ function renderIndicatoren() {
   const el = $("#indicatoren");
   if (!el) return;
   const st = koppeling.status;
-  const koppelTekst = _({ verbonden: "Claude gekoppeld", offline: "Claude offline", uit: "Koppeling uit", onbekend: "Koppelen…", code: "Koppelcode nodig" }[st]);
-  const heeftData = doc.taken.length || doc.categorieen.length;
-  const actueel = backupActueel();
-  const b = ls.get(LS.backup, null);
+  const punten = statusPunten();
+  const aandacht = punten.filter((p) => p.toestand === "let-op");
+  const label = !aandacht.length ? _("Alles in orde") : aandacht.length === 1 ? aandacht[0].kort : _("{n} aandachtspunten", { n: aandacht.length });
+  const bezig = st === "onbekend" && !aandacht.length;
+  if (ui.pop?.soort === "appstatus") renderPop();
   el.innerHTML = `
-    <button class="koppeling koppeling-${st}" data-actie="koppeling" title="${esc(st === "verbonden" ? _("Gesynchroniseerd met {map}", { map: koppeling.map || _("de brug") }) : _("Uitleg over de koppeling met Claude"))}">
-      <span class="stip"></span><span class="verberg-smal">${koppelTekst}</span></button>
-    ${versleutelingAan() ? "" : `<button class="beveiliging-indicator" data-actie="versleuteling"
-        title="${esc(_("Je taken en back-ups zijn niet versleuteld. Klik om versleuteling met een wachtwoord aan te zetten."))}">
-        ${IC.slotOpen}<span class="verberg-smal">${_("Geavanceerde beveiliging uit")}</span></button>`}
-    ${heeftData ? `<button class="backup-indicator ${actueel ? "ok" : "let-op"}" data-actie="backup"
-        title="${esc(actueel ? _("Alles staat in de back-up van {tijd}", { tijd: b ? tijdstip(b.datum) : "" }) : _("Er zijn wijzigingen die nog niet in een back-up staan. Klik om er een te downloaden."))}">
-        ${_("Back-up")}<span class="verberg-smal"> ${actueel ? _("actueel") : _("maken")}</span></button>` : ""}
+    <button class="status-knop ${aandacht.length ? "let-op" : bezig ? "bezig" : "ok"}" data-pop="appstatus" aria-label="${esc(_("Status") + ": " + label)}"
+      title="${esc(punten.map((p) => `${p.titel}: ${p.tekst}`).join("\n"))}">
+      <span class="stip"></span><span class="verberg-smal">${esc(label)}</span></button>
     <button class="top-avatar" data-pop="menu" title="${esc(mijnNaam() || _("Instellingen"))}" aria-label="${_("Instellingen")}">${avatar("ik")}</button>`;
+}
+
+/* Wat de statusknop rechtsboven samenvat: Claude, back-up en beveiliging. "let-op" telt als aandachtspunt;
+   een bewust uitgezette koppeling niet. */
+function statusPunten() {
+  const st = koppeling.status;
+  const heeftData = doc.taken.length || doc.categorieen.length;
+  const b = ls.get(LS.backup, null);
+  const punten = [{
+    id: "claude", icoon: IC.claude, titel: _("Koppeling met Claude"), actie: "koppeling",
+    toestand: { verbonden: "ok", offline: "let-op", code: "let-op" }[st] || "neutraal",
+    kort: _({ offline: "Claude offline", code: "Koppelcode nodig" }[st] || "Claude"),
+    tekst: st === "verbonden" ? _("Gesynchroniseerd met {map}", { map: koppeling.map || _("de brug") })
+      : _({ offline: "De brug is niet bereikbaar.", code: "Vul de koppelcode in.", uit: "Staat uit.", onbekend: "Verbinden…" }[st] || "Staat uit."),
+    knop: st === "verbonden" ? _("Details") : _("Instellen"),
+  }];
+  if (heeftData) {
+    const actueel = backupActueel();
+    punten.push({
+      id: "backup", icoon: IC.download, titel: _("Back-up"), actie: "backup",
+      toestand: actueel ? "ok" : "let-op", kort: _("Back-up maken"),
+      tekst: actueel ? _("Actueel ({tijd}).", { tijd: tijdstip(b.datum) }) : b ? _("Wijzigingen sinds {tijd}.", { tijd: tijdstip(b.datum) }) : _("Nog nooit gemaakt."),
+      knop: _("Nu maken"),
+    });
+  }
+  const aan = versleutelingAan();
+  punten.push({
+    id: "beveiliging", icoon: aan ? IC.slotDicht : IC.slotOpen, titel: _("Geavanceerde beveiliging"), actie: "versleuteling",
+    toestand: aan ? "ok" : "let-op", kort: _("Niet versleuteld"),
+    tekst: aan ? _("Taken en back-ups zijn versleuteld.") : _("Taken en back-ups zijn niet versleuteld."),
+    knop: aan ? _("Beheren") : _("Aanzetten"),
+  });
+  return punten;
 }
 
 const catIcoon = (c, groot = false) => `<span class="cat-icoon${groot ? " groot" : ""}" style="background:${veiligeKleur(c.kleur)}">${esc(initialen(c.naam).slice(0, 1))}</span>`;
@@ -783,7 +743,8 @@ function renderZijbalk() {
   const taken = actieveTaken(doc);
   const open = taken.filter((t) => t.status !== "klaar");
   const v = isoDag();
-  const laat = open.filter((t) => t.deadline && t.deadline < v);
+  const openMijn = open.filter(inMijn);
+  const laat = openMijn.filter((t) => t.deadline && t.deadline < v);
   const voorClaude = open.filter((t) => t.toegewezen === CLAUDE);
   const actief = (w) => (ui.weergave === w && !ui.zoek ? "actief" : "");
   const navItem = (w, icoon, label, extra = "", attr = "") => `
@@ -796,7 +757,7 @@ function renderZijbalk() {
   $("#zijbalk").innerHTML = `
     <div class="nav">
       ${navItem("start", IC.huis, _("Start"))}
-      ${navItem("mijn", IC.rondje, _("Mijn taken"), laat.length ? `<span class="telling rood" title="${_("Te laat")}">${laat.length}</span>` : open.length ? `<span class="telling">${open.length}</span>` : "")}
+      ${navItem("mijn", IC.rondje, _("Mijn taken"), laat.length ? `<span class="telling rood" title="${_("Te laat")}">${laat.length}</span>` : openMijn.length ? `<span class="telling">${openMijn.length}</span>` : "")}
       ${navItem("claude", `<span class="claude-icoon">${IC.claude}</span>`, "Claude", voorClaude.length ? `<span class="telling">${voorClaude.length}</span>` : "", `data-claude-drop title="${_("Sleep een taak hierheen om hem aan Claude toe te wijzen")}"`)}
     </div>
     <div class="nav-kop"><span>${_("Categorieën")}</span>
@@ -810,7 +771,7 @@ function renderZijbalk() {
         return `<div class="cat-item-houder">
           <div class="cat-item ${actief("cat:" + c.id)}" role="button" tabindex="0" data-actie="weergave" data-weergave="cat:${esc(c.id)}"
             draggable="true" data-cat-sleep="${esc(c.id)}" data-cat-drop="${esc(c.id)}">
-            ${catIcoon(c)}<span class="nav-label">${esc(c.naam)}</span>${n ? `<span class="telling">${n}</span>` : ""}</div>
+            ${catIcoon(c)}<span class="nav-label">${esc(c.naam)}</span>${c.verbergInMijn ? `<span class="cat-verborgen" title="${_("Verborgen in Mijn taken")}">${IC.oogDicht}</span>` : ""}${n ? `<span class="telling">${n}</span>` : ""}</div>
           <button class="cat-meer" data-pop="cat-menu" data-id="${esc(c.id)}" aria-label="${_("Opties voor {naam}", { naam: esc(c.naam) })}">${IC.puntjes}</button>
         </div>`;
       }).join("")}
@@ -836,8 +797,6 @@ function renderZijbalk() {
       <button class="nav-toevoegen" data-actie="nieuwe-persoon">${IC.plus} ${_("Persoon toevoegen")}</button>
     </div>
     <div class="zijbalk-voet">
-      <p>${_("Je taken staan alleen in deze browser.")}</p>
-      <button data-actie="backup">${_("Back-up downloaden")}</button>
       <div class="zijbalk-versie" title="${_("Versie van DoDay")}">${APP_VERSIE}</div>
     </div>`;
 }
@@ -1103,7 +1062,7 @@ function renderKalender() {
 
 /* ---------- Start ---------- */
 function renderStart() {
-  const taken = actieveTaken(doc);
+  const taken = actieveTaken(doc).filter(inMijn);
   const open = taken.filter((t) => t.status !== "klaar");
   const v = isoDag();
   const nuDatum = new Date();
@@ -1346,13 +1305,19 @@ function renderPop() {
         <div class="pop-label">${_("Kleur")}</div>
         <div class="kleurkiezer">${KLEUREN.map((k) => `<button class="kleur ${k === c.kleur ? "aan" : ""}" style="background:${k}" data-actie="cat-kleur" data-id="${esc(c.id)}" data-kleur="${k}" aria-label="${_("Kleur {kleur}", { kleur: k })}"></button>`).join("")}</div>
         <div class="pop-scheiding"></div>
+        <button class="pop-optie" data-actie="cat-verberg" data-id="${esc(c.id)}" role="menuitemcheckbox" aria-checked="${!!c.verbergInMijn}">
+          <span>${_("Verbergen in Mijn taken")}<br><span class="zacht">${_("Alleen zichtbaar als je de categorie opent")}</span></span><span class="pop-vink">${c.verbergInMijn ? IC.vink : ""}</span></button>
+        <div class="pop-scheiding"></div>
         <button class="pop-optie gevaar" data-actie="cat-weg" data-id="${esc(c.id)}">${_("Categorie verwijderen…")}</button>`;
       break;
     }
     case "persoon-menu": {
       const pers = persoonVan(p.id);
       if (!pers) break;
+      const huidig = avatarKleur(pers.naam);
       html = `<button class="pop-optie" data-actie="hernoem-persoon" data-id="${esc(pers.id)}" data-plek="${huidigePersoon()?.id === pers.id ? "kop" : "zijbalk"}">${_("Naam wijzigen")}</button>
+        <div class="pop-label">${_("Kleur")}</div>
+        <div class="kleurkiezer">${KLEUREN.map((k) => `<button class="kleur ${k === huidig ? "aan" : ""}" style="background:${k}" data-actie="persoon-kleur" data-id="${esc(pers.id)}" data-kleur="${k}" aria-label="${_("Kleur {kleur}", { kleur: k })}"></button>`).join("")}</div>
         <div class="pop-scheiding"></div>
         <button class="pop-optie gevaar" data-actie="persoon-weg" data-id="${esc(pers.id)}">${_("Persoon verwijderen…")}</button>`;
       break;
@@ -1386,6 +1351,13 @@ function renderPop() {
     case "groep":
       html = popOptie("zet-groep", "categorie", _("Categorie"), ui.groep === "categorie") + popOptie("zet-groep", "deadline", _("Deadline"), ui.groep === "deadline");
       break;
+    case "appstatus":
+      html = `<div class="pop-label">${_("Status")}</div>` + statusPunten().map((s) => `
+        <button class="status-rij" data-actie="${s.actie}">
+          <span class="status-icoon ${s.toestand}">${s.icoon}</span>
+          <span class="status-tekst"><b>${esc(s.titel)}</b><span class="zacht">${esc(s.tekst)}</span></span>
+          <span class="status-actie">${esc(s.knop)}</span></button>`).join("");
+      break;
     case "menu": {
       const modus = localStorage.getItem(LS.kleurmodus) || "auto";
       const b = ls.get(LS.backup, null);
@@ -1411,7 +1383,7 @@ function renderPop() {
   if (!html) { ui.pop = null; laag.innerHTML = ""; return; }
   const actief = document.activeElement;
   const fk = laag.contains(actief) ? actief.dataset.fk : null;
-  laag.innerHTML = `<div class="pop pop-${p.soort}" role="menu">${html}</div>`;
+  laag.innerHTML = `<div class="pop pop-${p.soort}${p.soort === "appstatus" ? " pop-status-lijst" : ""}" role="menu">${html}</div>`;
   // Binnen het scherm houden: rechts uitlijnen als hij anders buiten beeld valt, of boven het anker zetten.
   const el = $(".pop", laag);
   const w = el.offsetWidth, h = el.offsetHeight;
@@ -1858,7 +1830,7 @@ function toonHulp() {
       <h3>${_("Sneltoetsen")}</h3>
       <ul><li><kbd>n</kbd> ${_("nieuwe taak")}</li><li><kbd>c</kbd> ${_("verwijzing voor Claude kopiëren")}</li><li><kbd>/</kbd> ${_("zoeken")}</li><li><kbd>i</kbd> ${_("intro opnieuw afspelen")}</li><li><kbd>Esc</kbd> ${_("paneel of menu sluiten")}</li><li><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>Enter</kbd> ${_("reactie plaatsen")}</li></ul>
       <h3>${_("Waar staan mijn gegevens?")}</h3>
-      <p>${_("Alleen in deze browser (IndexedDB), op dit apparaat. Er gaat niets naar internet. Maak dus regelmatig een back-up: de knop rechtsboven is <span class=\"let-op-tekst\">oranje</span> zodra er wijzigingen zijn die nog niet in een back-up staan en downloadt met één klik een <code>.json</code>. Terugzetten gaat via je avatar rechtsboven → <i>Back-up terugzetten</i>. Is Claude gekoppeld, dan staat er ook een kopie in <code>~/.doday/doday.json</code>.")}</p>`,
+      <p>${_("Alleen in deze browser (IndexedDB), op dit apparaat. Er gaat niets naar internet. Maak dus regelmatig een back-up: de statusknop rechtsboven wordt <span class=\"let-op-tekst\">oranje</span> zodra er wijzigingen zijn die nog niet in een back-up staan; daar download je met één klik een <code>.json</code>. Terugzetten gaat via je avatar rechtsboven → <i>Back-up terugzetten</i>. Is Claude gekoppeld, dan staat er ook een kopie in <code>~/.doday/doday.json</code>.")}</p>`,
     knoppen: [{ label: _("Sluiten"), waarde: "ok", soort: "primair" }],
   });
 }
@@ -2131,6 +2103,19 @@ function doeActie(el, e) {
     case "eigen-foto": $("#fotoKiezer").click(); break;
     case "hernoem-cat": startHernoem("cat", el.dataset.id, el.dataset.plek || "zijbalk"); break;
     case "hernoem-sectie": startHernoem("sectie", el.dataset.id); break;
+    case "cat-verberg": {
+      const id = el.dataset.id;
+      sluitPop();
+      wijzig(() => { const c = catVan(id); if (c) { if (c.verbergInMijn) delete c.verbergInMijn; else c.verbergInMijn = true; c.bijgewerkt = nu(); } }, { paneel: false });
+      const c = catVan(id);
+      if (c) toast(c.verbergInMijn ? _("{naam} is verborgen in Mijn taken.", { naam: c.naam }) : _("{naam} staat weer in Mijn taken.", { naam: c.naam }));
+      break;
+    }
+    case "persoon-kleur": {
+      const id = el.dataset.id, kleur = el.dataset.kleur;
+      wijzig(() => { const p = persoonVan(id); if (p) { p.kleur = kleur; p.bijgewerkt = nu(); } }, { paneel: false });
+      break;
+    }
     case "cat-kleur": {
       const id = el.dataset.id, kleur = el.dataset.kleur;
       wijzig(() => { const c = catVan(id); if (c) { c.kleur = kleur; c.bijgewerkt = nu(); } }, { paneel: false });
@@ -2406,7 +2391,7 @@ function speelIntro() {
 /* ================= Nieuwe versie: alles vers laden ================= */
 /* Bij een nieuwe release (versie.json op de server wijkt af van APP_VERSIE) gooien we alle caches en de
    service worker weg, halen de app-bestanden opnieuw op en herladen. De taken staan in IndexedDB en blijven. */
-const APP_BESTANDEN = ["./", "index.html", "vooraf.js", "styles.css", "app.js", "model.js", "kluis.js", "i18n.js", "sw.js", "manifest.webmanifest"];
+const APP_BESTANDEN = ["./", "index.html", "vooraf.js", "styles.css", "app.js", "model.js", "kluis.js", "iconen.js", "browseropslag.js", "i18n.js", "sw.js", "manifest.webmanifest"];
 
 async function serverVersie() {
   if (location.protocol === "file:") return null;

@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <!-- Alleen eigen bestanden; verbinding met de lokale brug (127.0.0.1) mag. Inline stijlen zijn nodig voor kleuren en de achtergrondfoto. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:*; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self'; manifest-src 'self'" />
-<meta name="theme-color" content="#0E9384" />
+<meta name="theme-color" content="#0D9488" />
 <!-- Versie van deze release; gelijk houden met APP_VERSIE (app.js), CACHE_VERSIE (sw.js) en versie.json. -->
-<meta name="doday-versie" content="1.19.0" />
+<meta name="doday-versie" content="1.12.20" />
 <meta name="description" content="DoDay: overzichtelijke takenlijst, alle gegevens blijven lokaal in je eigen browser." />
 <title>DoDay</title>
 <link rel="manifest" href="manifest.webmanifest" />
@@ -23,18 +23,12 @@
   <div class="intro-midden">
     <div class="intro-gloed"></div>
     <svg class="intro-logo" viewBox="0 0 100 100">
-      <defs>
-        <linearGradient id="in-tegel" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2DD4BF"/><stop offset=".55" stop-color="#0E9384"/><stop offset="1" stop-color="#134E4A"/></linearGradient>
-        <radialGradient id="in-zon" cx=".38" cy=".35" r=".75"><stop offset="0" stop-color="#FFFBEB"/><stop offset=".45" stop-color="#FCD34D"/><stop offset="1" stop-color="#F97316"/></radialGradient>
-        <radialGradient id="in-gloed" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#FDE68A" stop-opacity=".6"/><stop offset="1" stop-color="#FDE68A" stop-opacity="0"/></radialGradient>
-        <clipPath id="in-knip"><rect width="100" height="100" rx="24"/></clipPath>
-      </defs>
-      <rect width="100" height="100" rx="24" fill="url(#in-tegel)"/>
+      <defs><clipPath id="in-knip"><rect width="100" height="100" rx="24"/></clipPath></defs>
+      <rect width="100" height="100" rx="24" fill="#0D9488"/>
       <g clip-path="url(#in-knip)"><g class="in-zon">
-        <circle cx="69" cy="30" r="27" fill="url(#in-gloed)"/>
-        <circle cx="69" cy="30" r="15" fill="url(#in-zon)"/>
+        <circle cx="69" cy="30" r="23" fill="#FBBF24" fill-opacity=".22"/>
+        <circle cx="69" cy="30" r="15" fill="#FBBF24"/>
       </g></g>
-      <path class="in-vink" d="M23 57 L40 73 L76 37" fill="none" stroke="#0B4F49" stroke-opacity=".35" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 3)"/>
       <path class="in-vink" d="M23 57 L40 73 L76 37" fill="none" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
     <div class="intro-woord"><span style="--i:0">D</span><span style="--i:1">o</span><span class="dag" style="--i:2">D</span><span class="dag" style="--i:3">a</span><span class="dag" style="--i:4">y</span></div>

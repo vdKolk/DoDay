@@ -4,11 +4,11 @@
    Document:
      { formaat: "doday", schemaVersie: 1, categorieen: [Categorie], secties: [Sectie], personen: [Persoon], taken: [Taak] }
    Categorie (werkt als een project):
-     { id, naam, kleur, volgorde, aangemaakt, bijgewerkt }
+     { id, naam, kleur, volgorde, aangemaakt, bijgewerkt, verbergInMijn? }   (verbergInMijn: niet in Mijn taken)
    Sectie (groep binnen een categorie; kolom op het bord):
      { id, categorieId, naam, volgorde, aangemaakt, bijgewerkt }
    Persoon (bij wie een taak kan liggen; de taak bewaart de naam in `toegewezen`):
-     { id, naam, aangemaakt, bijgewerkt }
+     { id, naam, kleur?, aangemaakt, bijgewerkt }   (zonder kleur volgt die uit de naam)
    Taak:
      { id, titel, notitie, categorieId|null, sectieId|null, status: "open"|"bezig"|"wacht"|"klaar",
        prioriteit: null|"laag"|"normaal"|"hoog", deadline: "jjjj-mm-dd"|null,
@@ -70,6 +70,7 @@ function normaliseerCategorie(c) {
     naam: isTekst(c.naam) && c.naam.trim() ? c.naam.trim().slice(0, 120) : "Naamloos",
     kleur: isTekst(c.kleur) && /^#[0-9a-fA-F]{6}$/.test(c.kleur) ? c.kleur : KLEUREN[0],
     volgorde: Number.isFinite(c.volgorde) ? c.volgorde : 0,
+    ...(c.verbergInMijn === true ? { verbergInMijn: true } : {}),
     aangemaakt: isIso(c.aangemaakt) ? c.aangemaakt : new Date(0).toISOString(),
     bijgewerkt: isIso(c.bijgewerkt) ? c.bijgewerkt : new Date(0).toISOString(),
   };
@@ -96,6 +97,7 @@ function normaliseerPersoon(p) {
   return {
     id: p.id,
     naam: p.naam.trim().slice(0, 60),
+    ...(isTekst(p.kleur) && /^#[0-9a-fA-F]{6}$/.test(p.kleur) ? { kleur: p.kleur } : {}),
     aangemaakt: isIso(p.aangemaakt) ? p.aangemaakt : new Date(0).toISOString(),
     bijgewerkt: isIso(p.bijgewerkt) ? p.bijgewerkt : new Date(0).toISOString(),
   };

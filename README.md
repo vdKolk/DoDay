@@ -4,12 +4,14 @@ Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen brow
 
 ## Functies
 
-- **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**.
+- **Categorieën als projecten**, elk met een **lijst**, **bord** en **kalender**, en eigen **secties**. Een categorie kun je **verbergen in Mijn taken** (via de puntjes naast de categorie): de taken staan dan niet in *Mijn taken* en op *Start*, alleen als je de categorie zelf opent.
 - **Spreadsheet-lijst** waarin je toegewezen persoon, deadline, prioriteit en status direct in de cel aanpast.
-- **Personen** bij wie een taak kan liggen: elk met een eigen weergave in de zijbalk. Toewijzen kan via de kolom *Toegewezen* of door een taak op een persoon te slepen.
+- **Personen** bij wie een taak kan liggen: elk met een eigen weergave en een eigen kleur (via de puntjes naast de naam). Toewijzen kan via de kolom *Toegewezen* of door een taak op een persoon te slepen.
 - **Statussen** *Te doen*, *Bezig*, *Wacht op input* (als je op een actie van iemand anders wacht) en *Afgerond*.
 - **Detailpaneel** met beschrijving, subtaken, activiteit en reacties (van jou en van Claude). Een reactie verwijder je met het prullenbakje dat verschijnt als je eroverheen beweegt.
 - **Startpagina** met je taken (binnenkort, te laat, afgerond), categorieën en wat Claude doet.
+- **Sorteren** handmatig, op deadline, prioriteit, naam, of op aanmaakdatum (nieuwste of oudste eerst).
+- **Status rechtsboven**: één knop die de koppeling met Claude, de back-up en de beveiliging samenvat. Groen is alles in orde; oranje noemt wat aandacht vraagt. Klik voor de details en de knoppen om het op te lossen.
 - **Slepen**: binnen een sectie of naar een andere sectie, kolom of dag, en naar een categorie in de zijbalk.
 - **Achtergrondfoto's** (of een eigen foto), plus lichte en donkere modus.
 - **Nederlands of Engels**: kies de taal in het avatarmenu (standaard volgt DoDay de taal van je browser).
@@ -19,13 +21,13 @@ Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen brow
 
 Alleen in de browser waarin je DoDay gebruikt (IndexedDB), op dat apparaat. Er gaat niets naar internet.
 
-- **Back-up**: de knop rechtsboven wordt oranje zodra er wijzigingen zijn die nog niet in een back-up staan. Met één klik download je een `doday-backup-jjjj-mm-dd.json`. Terugzetten gaat via het avatarmenu, onder *Back-up terugzetten*.
+- **Back-up**: de statusknop rechtsboven wordt oranje zodra er wijzigingen zijn die nog niet in een back-up staan. Met één klik download je een `doday-backup-jjjj-mm-dd.json`. Terugzetten gaat via het avatarmenu, onder *Back-up terugzetten*.
 - **Koppeling met Claude**: als die aan staat, staat er ook een kopie in `~/.doday/doday.json`. Die kopie is geen back-up.
 - Een eigen achtergrondfoto blijft alleen in de browser en gaat niet mee in back-ups.
 
 ### Geavanceerde beveiliging (versleuteling)
 
-Via het menu › *Geavanceerde beveiliging* zet je versleuteling aan met een wachtwoord. Zolang die uit staat, toont DoDay rechtsboven *Geavanceerde beveiliging uit*.
+Via het menu › *Geavanceerde beveiliging* zet je versleuteling aan met een wachtwoord. Zolang die uit staat, telt de statusknop rechtsboven dat als aandachtspunt.
 
 - Je taken in de browser (IndexedDB) en je back-ups worden versleuteld met AES-256-GCM. De sleutel komt uit je wachtwoord (PBKDF2-SHA256, 600.000 rondes); zie `kluis.js`.
 - Je typt het wachtwoord één keer: de browser onthoudt de sleutel op dit apparaat (niet exporteerbaar). Je hebt het weer nodig op een andere computer, bij het terugzetten van een back-up van elders en na *Nu vergrendelen*.
@@ -103,11 +105,16 @@ npm run brug   # brug los starten
 npm test       # node --test test/*.test.js
 ```
 
+- **Tests** draaien ook op GitHub bij elke PR en elke push naar `main` (`.github/workflows/test.yml`).
+- `test/browser.test.js` opent de app in een eigen headless Chrome (eigen profiel, debugpoort 0, controle op HeadlessChrome, de echte brug geblokkeerd) en loopt de belangrijkste schermen door. Zonder Chrome wordt hij overgeslagen; een ander pad geef je op met `CHROME=/pad/naar/chrome`.
+
 - `model.js` bevat het datamodel en het samenvoegen. Browser en Node gebruiken hetzelfde bestand.
-- `app.js` is de interface, `i18n.js` de vertaling (Nederlandse tekst als sleutel, Engelse woordenlijst), `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
+- `app.js` is de interface, `browseropslag.js` de opslag in de browser (IndexedDB, slot over tabbladen, sleutel van dit apparaat), `kluis.js` de versleuteling en `iconen.js` de iconen; `i18n.js` de vertaling (Nederlandse tekst als sleutel, Engelse woordenlijst), `styles.css` de stijl (alle kleuren als variabelen, met een donkere set).
 - `mcp/server.js` is de MCP-server (stdio, zonder dependencies), `mcp/brug.js` de lokale brug en `mcp/opslag.js` regelt het bestand met vergrendeling.
 
-**Versies**: het versienummer staat op vijf plekken die gelijk moeten blijven (tests bewaken dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html`, `versie.json` en `package.json`. Draai daarna `npm run pakket`: dat maakt `doday-mcp.tgz`, de MCP-server als npm-pakket. Een test controleert dat het pakket bij de huidige code hoort. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij zijn eigen caches en service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat onderin de zijbalk.
+**Versies** volgen `bestaansjaar.maand.release`: het eerste jaar van DoDay is 1 (2026), daarna de maand en het volgnummer van de release in die maand. De eerste release volgens dit schema is 1.12.20 (de twintigste in december 2026); januari 2027 begint bij 2.1.1. De app vergelijkt versies alleen op gelijk of niet, dus elke nieuwe versie wordt opgepikt.
+
+Het versienummer staat op vijf plekken die gelijk moeten blijven (tests bewaken dat): `APP_VERSIE` in `app.js`, `CACHE_VERSIE` in `sw.js`, de meta-tag `doday-versie` in `index.html`, `versie.json` en `package.json`. Draai daarna `npm run pakket`: dat maakt `doday-mcp.tgz`, de MCP-server als npm-pakket. Een test controleert dat het pakket bij de huidige code hoort. De app vraagt bij het openen, als het tabblad weer zichtbaar wordt en elk half uur `versie.json` op. Wijkt die af, dan gooit hij zijn eigen caches en service worker weg, haalt hij de bestanden vers op en herlaadt hij, met de intro erbij. De taken in IndexedDB blijven staan. Het versienummer staat onderin de zijbalk.
 
 **Content-Security-Policy**: `index.html` laat alleen scripts uit de eigen map toe (geen inline scripts; wat vóór de eerste weergave moet gebeuren staat in `vooraf.js`) en alleen verbindingen met de eigen site en de brug op 127.0.0.1.
 

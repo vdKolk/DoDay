@@ -1,6 +1,6 @@
 {
   "name": "doday-mcp",
-  "version": "1.12.24",
+  "version": "1.12.25",
   "private": true,
   "description": "DoDay: takenlijst in de browser, met MCP-koppeling voor Claude.",
   "type": "module",

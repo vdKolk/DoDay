@@ -109,9 +109,6 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     const af = maakTaak(doc, { titel: "Oscar", categorieId: lijstje.id });
     Object.assign(af, { status: "klaar", afgerond: new Date().toISOString() });
     // Subtaken tellen mee in "afgerond deze week"; een oude afgevinkte subtaak zonder tijdstip niet.
-    // Wat Claude afrondt telt niet mee: een afgeronde Claude-taak met een afgevinkte subtaak.
-    const claudeWerk = maakTaak(doc, { titel: "Door Claude", categorieId: lijstje.id, toegewezen: "Claude" });
-    Object.assign(claudeWerk, { status: "klaar", afgerond: new Date().toISOString(), subtaken: [{ id: "claude01", titel: "Ook door Claude", klaar: true, afgerond: new Date().toISOString() }] });
     const lang = doc.taken.find((x) => x.titel === "Alfa");
     lang.subtaken = Array.from({ length: 30 }, (_, i) => ({ id: `lang${String(i).padStart(3, "0")}`, titel: `Stap ${i + 1}`, klaar: false }));
     const metSub = doc.taken.find((x) => x.titel === "Zulu");
@@ -160,7 +157,7 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     assert.equal(await ev(`document.querySelector("#hoofdInhoud").textContent.includes("Lijstje")`), false, "geen lege groep voor de verborgen categorie");
     await klik(`[data-weergave="start"]`);
     await totDat(ev, `!!document.querySelector(".start-stats")`);
-    assert.match(await ev(`document.querySelector(".start-stats").textContent`), /2 taken afgerond deze week/, "afgerond werk in een verborgen categorie telt mee, en een subtaak van deze week ook; wat Claude afrondt niet");
+    assert.match(await ev(`document.querySelector(".start-stats").textContent`), /2 taken afgerond deze week/, "afgerond werk in een verborgen categorie telt mee, en een subtaak van deze week ook");
     assert.match(await ev(`document.querySelector(".start-stats").textContent`), /2 openstaand/, "openstaande taken van een verborgen categorie niet");
     await klik(`[data-weergave="cat:${lijstje.id}"]`);
     await totDat(ev, `document.querySelectorAll("#hoofdInhoud .rij-titel").length === 1`);

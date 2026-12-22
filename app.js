@@ -21,7 +21,7 @@ import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExport
 import { IC } from "./iconen.js";
 import { idbGet, idbPut, idbWeg, kanaal, opslag, versleutelingAan, Vergrendeld, metSlot, ontsleutelRecord, leesOpgeslagen } from "./browseropslag.js";
 
-const APP_VERSIE = "1.12.23"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.12.24"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -1073,9 +1073,11 @@ function renderStart() {
   const groet = _(uur < 6 ? "Goedenacht" : uur < 12 ? "Goedemorgen" : uur < 18 ? "Goedemiddag" : "Goedenavond");
   const maandag = plusDagen(v, -((nuDatum.getDay() + 6) % 7));
   // Afgerond deze week: taken én subtaken (ook uit verborgen categorieën). Hoe meer, hoe beter.
+  // Wat Claude afrondt (taken die aan Claude zijn toegewezen, met hun subtaken) telt niet mee.
   const dezeWeekIn = (iso) => !!iso && isoDag(new Date(iso)) >= maandag;
-  const takenWeek = alle.filter((t) => t.status === "klaar" && dezeWeekIn(t.afgerond)).length;
-  const subWeek = alle.reduce((n, t) => n + t.subtaken.filter((s) => s.klaar && dezeWeekIn(s.afgerond)).length, 0);
+  const vanJou = alle.filter((t) => t.toegewezen !== CLAUDE);
+  const takenWeek = vanJou.filter((t) => t.status === "klaar" && dezeWeekIn(t.afgerond)).length;
+  const subWeek = vanJou.reduce((n, t) => n + t.subtaken.filter((s) => s.klaar && dezeWeekIn(s.afgerond)).length, 0);
   const dezeWeek = takenWeek + subWeek;
   const laat = open.filter((t) => t.deadline && t.deadline < v);
   const bezig = open.filter((t) => t.status === "bezig");

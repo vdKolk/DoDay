@@ -19,3 +19,4 @@ jobs:
           node-version: 22
       # Chrome staat al op de runner; de browsertest vindt hem via google-chrome.
       - run: npm test
+        timeout-minutes: 5

@@ -45,13 +45,13 @@ async function startBrowser(map) {
   if (process.env.CI) args.push("--no-sandbox");
   const proces = spawn(CHROME, args, { stdio: "ignore" });
   let poort;
-  for (let i = 0; i < 100 && !poort; i++) {
+  for (let i = 0; i < 300 && !poort; i++) { // tot 30 s: Chrome start op een GitHub-runner soms traag
     try { poort = Number(fs.readFileSync(path.join(map, "DevToolsActivePort"), "utf8").split("\n")[0]); } catch {}
     if (!poort) await wacht(100);
   }
-  if (!poort) { proces.kill(); throw new Error("Chrome start niet"); }
+  if (!poort) { proces.kill("SIGKILL"); throw new Error("Chrome start niet binnen 30 s"); }
   const versie = await (await fetch(`http://127.0.0.1:${poort}/json/version`)).json();
-  if (!/HeadlessChrome/.test(versie["User-Agent"] + versie.Browser)) { proces.kill(); throw new Error("Dit is niet onze headless Chrome"); }
+  if (!/HeadlessChrome/.test(versie["User-Agent"] + versie.Browser)) { proces.kill("SIGKILL"); throw new Error("Dit is niet onze headless Chrome"); }
   const doel = (await (await fetch(`http://127.0.0.1:${poort}/json`)).json()).find((x) => x.type === "page");
   const ws = new WebSocket(doel.webSocketDebuggerUrl);
   await new Promise((ok, nee) => { ws.addEventListener("open", ok); ws.addEventListener("error", nee); });
@@ -74,7 +74,7 @@ async function startBrowser(map) {
   await cdp("Page.enable");
   await cdp("Network.enable");
   await cdp("Network.setBlockedURLs", { urls: ["*127.0.0.1:47730*", "*localhost:47730*"] });
-  return { cdp, ev, fouten, stop: () => { try { ws.close(); } catch {} proces.kill(); } };
+  return { cdp, ev, fouten, stop: () => { try { ws.close(); } catch {} proces.kill("SIGKILL"); } };
 }
 
 /* Wacht tot een voorwaarde in de pagina waar is (in plaats van vaste pauzes). */
@@ -92,9 +92,10 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
   const server = await startServer();
   const url = `http://127.0.0.1:${server.address().port}/`;
   const appVersie = JSON.parse(fs.readFileSync(path.join(ROOT, "versie.json"), "utf8")).versie;
-  const b = await startBrowser(map);
-  const { cdp, ev } = b;
+  let b;
   try {
+    b = await startBrowser(map);
+    const { cdp, ev } = b;
     // Testgegevens: twee categorieën, drie taken met een vaste aanmaakvolgorde, één persoon.
     const doc = leegDocument();
     const werk = maakCategorie(doc, "Werk");
@@ -108,6 +109,8 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     const af = maakTaak(doc, { titel: "Oscar", categorieId: lijstje.id });
     Object.assign(af, { status: "klaar", afgerond: new Date().toISOString() });
     // Subtaken tellen mee in "afgerond deze week"; een oude afgevinkte subtaak zonder tijdstip niet.
+    const lang = doc.taken.find((x) => x.titel === "Alfa");
+    lang.subtaken = Array.from({ length: 30 }, (_, i) => ({ id: `lang${String(i).padStart(3, "0")}`, titel: `Stap ${i + 1}`, klaar: false }));
     const metSub = doc.taken.find((x) => x.titel === "Zulu");
     metSub.subtaken = [{ id: "sub00001", titel: "Vandaag afgevinkt", klaar: true, afgerond: new Date().toISOString() }, { id: "sub00002", titel: "Oud, zonder tijdstip", klaar: true }, { id: "sub00003", titel: "Nog open", klaar: false }];
 
@@ -175,9 +178,22 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     assert.equal(opgeslagen.categorieen.find((c) => c.id === lijstje.id).verbergInMijn, true);
     assert.equal(opgeslagen.personen.find((p) => p.id === ada.id).kleur, kleur);
 
+    // Subtaak afvinken onderin het detailpaneel: het paneel blijft op dezelfde plek staan.
+    const alfaId = lang.id;
+    await klik(`.rij[data-id="${alfaId}"]`);
+    await totDat(ev, `!!document.querySelector('#paneel [data-sub="lang029"]')`);
+    const voor = await ev(`(() => { const s = document.querySelector("#paneel .paneel-scroll"); s.scrollTop = s.scrollHeight; return s.scrollTop; })()`);
+    assert.ok(voor > 200, `paneel is naar beneden gescrold (${voor})`);
+    await klik(`#paneel [data-actie="sub-vink"][data-sub="lang029"]`);
+    await totDat(ev, `document.querySelector('#paneel [data-sub="lang029"]').classList.contains("aan")`);
+    const na = await ev(`document.querySelector("#paneel .paneel-scroll").scrollTop`);
+    assert.ok(Math.abs(na - voor) <= 2, `paneel blijft staan na afvinken (${voor} → ${na})`);
+
     assert.deepEqual(b.fouten, [], "geen fouten in de console");
   } finally {
-    b.stop();
+    // Altijd opruimen, ook als Chrome niet start: anders blijft Node op de server wachten.
+    b?.stop();
+    server.closeAllConnections?.();
     server.close();
     await wacht(300);
     fs.rmSync(map, { recursive: true, force: true });

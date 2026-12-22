@@ -199,3 +199,25 @@ test("zetTerug werkt ook met secties", async () => {
   assert.deepEqual(actieveSecties(naSync, cat.id).map((x) => x.naam), ["Bewaard"]);
   assert.equal(naSync.taken.find((x) => x.id === t.id).sectieId, s1.id);
 });
+
+test("subtaken: afvinken onthoudt wanneer, al klaar houdt zijn tijdstip, openzetten wist het", async () => {
+  const d = leegDocument();
+  const t = maakTaak(d, { titel: "Met subtaken", subtaken: ["een", "twee", "drie"] });
+  t.subtaken[2] = { ...t.subtaken[2], klaar: true }; // van vóór deze versie: klaar zonder tijdstip
+  const [a, b, c] = t.subtaken;
+  werkTaakBij(t, { subtaken: t.subtaken.map((s) => (s.id === a.id ? { ...s, klaar: true } : s)) });
+  const eerste = t.subtaken[0].afgerond;
+  assert.ok(eerste && !Number.isNaN(Date.parse(eerste)), "afvinken zet een tijdstip");
+  assert.equal("afgerond" in t.subtaken[1], false, "open subtaak heeft geen tijdstip");
+  assert.equal("afgerond" in t.subtaken[2], false, "oude afgevinkte subtaak krijgt geen verzonnen tijdstip");
+  await new Promise((r) => setTimeout(r, 5));
+  werkTaakBij(t, { subtaken: t.subtaken.map((s) => (s.id === b.id ? { ...s, klaar: true } : s)) });
+  assert.equal(t.subtaken[0].afgerond, eerste, "al klaar: tijdstip blijft");
+  assert.ok(t.subtaken[1].afgerond > eerste);
+  werkTaakBij(t, { subtaken: t.subtaken.map((s) => (s.id === a.id ? { ...s, klaar: false } : s)) });
+  assert.equal("afgerond" in t.subtaken[0], false, "openzetten wist het tijdstip");
+  const n = normaliseer(JSON.parse(JSON.stringify(d)));
+  assert.equal(n.taken[0].subtaken[1].afgerond, t.subtaken[1].afgerond, "blijft bewaard bij normaliseren");
+  const fout = normaliseer({ taken: [{ ...t, subtaken: [{ id: b.id, titel: "x", klaar: false, afgerond: eerste }, { id: c.id, titel: "y", klaar: true, afgerond: "gisteren" }] }] });
+  assert.deepEqual(fout.taken[0].subtaken.map((s) => "afgerond" in s), [false, false], "alleen bij klaar en een geldige tijd");
+});

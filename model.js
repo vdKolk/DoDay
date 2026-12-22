@@ -12,7 +12,7 @@
    Taak:
      { id, titel, notitie, categorieId|null, sectieId|null, status: "open"|"bezig"|"wacht"|"klaar",
        prioriteit: null|"laag"|"normaal"|"hoog", deadline: "jjjj-mm-dd"|null,
-       toegewezen: null|"ik"|"Claude"|naam, subtaken: [{ id, titel, klaar }],
+       toegewezen: null|"ik"|"Claude"|naam, subtaken: [{ id, titel, klaar, afgerond? }],   (afgerond: wanneer de subtaak is afgevinkt)
        reacties: [{ id, auteur, tekst, tijd } | { id, verwijderd: true, tijd }],
        volgorde, aangemaakt, bijgewerkt, afgerond: iso|null }
    Verwijderd (grafsteen, zodat een verwijdering ook via synchronisatie doorkomt):
@@ -143,7 +143,7 @@ function normaliseerTaak(t) {
     subtaken: Array.isArray(t.subtaken)
       ? t.subtaken
           .filter((s) => s && isTekst(s.titel) && s.titel.trim())
-          .map((s) => ({ id: geldigId(s.id) ? s.id : nieuwId(), titel: s.titel.trim().slice(0, 500), klaar: !!s.klaar }))
+          .map((s) => ({ id: geldigId(s.id) ? s.id : nieuwId(), titel: s.titel.trim().slice(0, 500), klaar: !!s.klaar, ...(s.klaar && isIso(s.afgerond) ? { afgerond: s.afgerond } : {}) }))
       : [],
     toegewezen: isTekst(t.toegewezen) && t.toegewezen.trim() ? t.toegewezen.trim().slice(0, 60) : null,
     reacties: normaliseerReacties(t.reacties),
@@ -383,6 +383,22 @@ export function maakTaak(doc, velden = {}) {
 
 /* Past velden van een taak aan en zet `bijgewerkt` (en `afgerond` bij status klaar). */
 export function werkTaakBij(taak, velden) {
+  // Subtaken: onthoud wanneer ze zijn afgevinkt (voor "afgerond deze week"). Een subtaak die al klaar was,
+  // houdt zijn oude tijdstip (ook als dat er niet is: van vóór deze functie); weer openzetten wist het.
+  if (velden.subtaken !== undefined) {
+    const oud = new Map((taak.subtaken || []).map((s) => [s.id, s]));
+    const tijd = nu();
+    velden = {
+      ...velden,
+      subtaken: velden.subtaken.map((s) => {
+        const { afgerond, ...rest } = s;
+        if (!s.klaar) return rest;
+        const vorig = oud.get(s.id);
+        const wanneer = vorig?.klaar ? vorig.afgerond : tijd;
+        return wanneer ? { ...rest, afgerond: wanneer } : rest;
+      }),
+    };
+  }
   // Naar een andere categorie: de oude sectie hoort daar niet meer bij.
   if (velden.categorieId !== undefined && velden.sectieId === undefined && velden.categorieId !== taak.categorieId) velden = { ...velden, sectieId: null };
   for (const [k, v] of Object.entries(velden)) {

@@ -21,7 +21,7 @@ import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExport
 import { IC } from "./iconen.js";
 import { idbGet, idbPut, idbWeg, kanaal, opslag, versleutelingAan, Vergrendeld, metSlot, ontsleutelRecord, leesOpgeslagen } from "./browseropslag.js";
 
-const APP_VERSIE = "1.12.21"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.12.22"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -1070,7 +1070,11 @@ function renderStart() {
   const uur = nuDatum.getHours();
   const groet = _(uur < 6 ? "Goedenacht" : uur < 12 ? "Goedemorgen" : uur < 18 ? "Goedemiddag" : "Goedenavond");
   const maandag = plusDagen(v, -((nuDatum.getDay() + 6) % 7));
-  const dezeWeek = alle.filter((t) => t.status === "klaar" && t.afgerond && isoDag(new Date(t.afgerond)) >= maandag).length;
+  // Afgerond deze week: taken én subtaken (ook uit verborgen categorieën). Hoe meer, hoe beter.
+  const dezeWeekIn = (iso) => !!iso && isoDag(new Date(iso)) >= maandag;
+  const takenWeek = alle.filter((t) => t.status === "klaar" && dezeWeekIn(t.afgerond)).length;
+  const subWeek = alle.reduce((n, t) => n + t.subtaken.filter((s) => s.klaar && dezeWeekIn(s.afgerond)).length, 0);
+  const dezeWeek = takenWeek + subWeek;
   const laat = open.filter((t) => t.deadline && t.deadline < v);
   const bezig = open.filter((t) => t.status === "bezig");
 
@@ -1093,7 +1097,7 @@ function renderStart() {
     <div class="start-datum">${_("{weekdag} {dag} {maand}", { weekdag: hoofdletter(namen().dagen[nuDatum.getDay()]), dag: nuDatum.getDate(), maand: namen().maandenVol[nuDatum.getMonth()] })}</div>
     <h1 class="start-groet">${groet}${mijnNaam() ? ", " + esc(mijnNaam().split(/\s+/)[0]) : ""}</h1>
     <div class="start-stats">
-      <span>${IC.vink} ${_n(dezeWeek, "<b>{n}</b> taak afgerond deze week", "<b>{n}</b> taken afgerond deze week")}</span>
+      <span title="${esc(_n(takenWeek, "{n} taak", "{n} taken") + " " + _n(subWeek, "en {n} subtaak", "en {n} subtaken"))}">${IC.vink} ${_n(dezeWeek, "<b>{n}</b> taak afgerond deze week", "<b>{n}</b> taken afgerond deze week")}</span>
       <span>${IC.rondje} ${_("<b>{n}</b> openstaand", { n: open.length })}</span>
       ${bezig.length ? `<span>${IC.claude} ${_("<b>{n}</b> bezig", { n: bezig.length })}</span>` : ""}
       ${laat.length ? `<span class="rood-tekst">${IC.kalender} ${_("<b>{n}</b> te laat", { n: laat.length })}</span>` : ""}

@@ -108,6 +108,8 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     const af = maakTaak(doc, { titel: "Oscar", categorieId: lijstje.id });
     Object.assign(af, { status: "klaar", afgerond: new Date().toISOString() });
     // Subtaken tellen mee in "afgerond deze week"; een oude afgevinkte subtaak zonder tijdstip niet.
+    const lang = doc.taken.find((x) => x.titel === "Alfa");
+    lang.subtaken = Array.from({ length: 30 }, (_, i) => ({ id: `lang${String(i).padStart(3, "0")}`, titel: `Stap ${i + 1}`, klaar: false }));
     const metSub = doc.taken.find((x) => x.titel === "Zulu");
     metSub.subtaken = [{ id: "sub00001", titel: "Vandaag afgevinkt", klaar: true, afgerond: new Date().toISOString() }, { id: "sub00002", titel: "Oud, zonder tijdstip", klaar: true }, { id: "sub00003", titel: "Nog open", klaar: false }];
 
@@ -174,6 +176,17 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     const opgeslagen = await ev(`new Promise((ok) => { const r = indexedDB.open("doday"); r.onsuccess = () => { const q = r.result.transaction("data").objectStore("data").get("document"); q.onsuccess = () => ok(q.result); }; })`);
     assert.equal(opgeslagen.categorieen.find((c) => c.id === lijstje.id).verbergInMijn, true);
     assert.equal(opgeslagen.personen.find((p) => p.id === ada.id).kleur, kleur);
+
+    // Subtaak afvinken onderin het detailpaneel: het paneel blijft op dezelfde plek staan.
+    const alfaId = lang.id;
+    await klik(`.rij[data-id="${alfaId}"]`);
+    await totDat(ev, `!!document.querySelector('#paneel [data-sub="lang029"]')`);
+    const voor = await ev(`(() => { const s = document.querySelector("#paneel .paneel-scroll"); s.scrollTop = s.scrollHeight; return s.scrollTop; })()`);
+    assert.ok(voor > 200, `paneel is naar beneden gescrold (${voor})`);
+    await klik(`#paneel [data-actie="sub-vink"][data-sub="lang029"]`);
+    await totDat(ev, `document.querySelector('#paneel [data-sub="lang029"]').classList.contains("aan")`);
+    const na = await ev(`document.querySelector("#paneel .paneel-scroll").scrollTop`);
+    assert.ok(Math.abs(na - voor) <= 2, `paneel blijft staan na afvinken (${voor} → ${na})`);
 
     assert.deepEqual(b.fouten, [], "geen fouten in de console");
   } finally {

@@ -21,7 +21,7 @@ import { maakKluis, openKluis, versleutel, ontsleutel, isVersleuteld, nietExport
 import { IC } from "./iconen.js";
 import { idbGet, idbPut, idbWeg, kanaal, opslag, versleutelingAan, Vergrendeld, metSlot, ontsleutelRecord, leesOpgeslagen } from "./browseropslag.js";
 
-const APP_VERSIE = "1.12.22"; // bestaansjaar.maand.releasenr
+const APP_VERSIE = "1.12.23"; // bestaansjaar.maand.releasenr
 const STANDAARD_POORT = 47730;
 const CLAUDE = "Claude";
 const LS = {
@@ -665,6 +665,8 @@ function render({ paneel = true, vanBuiten = false } = {}) {
     }
   }
   for (const ta of document.querySelectorAll("textarea[data-auto]")) pasHoogteAan(ta);
+  // Pas nu (met de tekstvakken op hun echte hoogte) de scrollpositie van het paneel terugzetten.
+  if (ui.paneelScroll) { const s = $("#paneel .paneel-scroll"); if (s) s.scrollTop = ui.paneelScroll; ui.paneelScroll = 0; }
 }
 function pasHoogteAan(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
 
@@ -1155,6 +1157,8 @@ function renderPaneel(alleenDelen = false) {
     }
     return;
   }
+  // Zelfde taak opnieuw tekenen (bijv. na het afvinken van een subtaak): blijf op dezelfde plek staan.
+  ui.paneelScroll = el.dataset.id === t.id ? $(".paneel-scroll", el)?.scrollTop || 0 : 0;
   el.dataset.id = t.id;
   el.innerHTML = `
     <div class="paneel-kop" id="pKop">${paneelKop(t)}</div>

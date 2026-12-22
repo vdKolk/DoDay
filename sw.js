@@ -2,7 +2,7 @@
    Network-first met cache-terugval, zodat een nieuwe versie direct wordt opgepikt.
    Verhoog CACHE_VERSIE bij elke wijziging aan de app-bestanden. */
 
-const CACHE_VERSIE = "doday-1.12.22"; // gelijk aan APP_VERSIE in app.js
+const CACHE_VERSIE = "doday-1.12.23"; // gelijk aan APP_VERSIE in app.js
 const KERN_BESTANDEN = [
   "./",
   "index.html",

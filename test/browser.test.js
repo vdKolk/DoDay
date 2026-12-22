@@ -107,6 +107,9 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     }
     const af = maakTaak(doc, { titel: "Oscar", categorieId: lijstje.id });
     Object.assign(af, { status: "klaar", afgerond: new Date().toISOString() });
+    // Subtaken tellen mee in "afgerond deze week"; een oude afgevinkte subtaak zonder tijdstip niet.
+    const metSub = doc.taken.find((x) => x.titel === "Zulu");
+    metSub.subtaken = [{ id: "sub00001", titel: "Vandaag afgevinkt", klaar: true, afgerond: new Date().toISOString() }, { id: "sub00002", titel: "Oud, zonder tijdstip", klaar: true }, { id: "sub00003", titel: "Nog open", klaar: false }];
 
     const laad = async () => { await cdp("Page.navigate", { url }); await totDat(ev, `!!document.querySelector(".status-knop")`, 15000); };
     await cdp("Page.navigate", { url });
@@ -151,7 +154,7 @@ test("app in de browser: laden, Mijn taken, verbergen, sorteren, kleur per perso
     assert.equal(await ev(`document.querySelector("#hoofdInhoud").textContent.includes("Lijstje")`), false, "geen lege groep voor de verborgen categorie");
     await klik(`[data-weergave="start"]`);
     await totDat(ev, `!!document.querySelector(".start-stats")`);
-    assert.match(await ev(`document.querySelector(".start-stats").textContent`), /1 taak afgerond deze week/, "afgerond werk in een verborgen categorie telt mee");
+    assert.match(await ev(`document.querySelector(".start-stats").textContent`), /2 taken afgerond deze week/, "afgerond werk in een verborgen categorie telt mee, en een subtaak van deze week ook");
     assert.match(await ev(`document.querySelector(".start-stats").textContent`), /2 openstaand/, "openstaande taken van een verborgen categorie niet");
     await klik(`[data-weergave="cat:${lijstje.id}"]`);
     await totDat(ev, `document.querySelectorAll("#hoofdInhoud .rij-titel").length === 1`);

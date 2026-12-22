@@ -9,7 +9,7 @@ Takenbeheer met projecten, borden en een kalender, dat volledig in je eigen brow
 - **Personen** bij wie een taak kan liggen: elk met een eigen weergave en een eigen kleur (via de puntjes naast de naam). Toewijzen kan via de kolom *Toegewezen* of door een taak op een persoon te slepen.
 - **Statussen** *Te doen*, *Bezig*, *Wacht op input* (als je op een actie van iemand anders wacht) en *Afgerond*.
 - **Detailpaneel** met beschrijving, subtaken, activiteit en reacties (van jou en van Claude). Een reactie verwijder je met het prullenbakje dat verschijnt als je eroverheen beweegt.
-- **Startpagina** met je taken (binnenkort, te laat, afgerond), categorieën en wat Claude doet.
+- **Startpagina** met je taken (binnenkort, te laat, afgerond), categorieën en wat Claude doet. *Afgerond deze week* telt taken én subtaken; DoDay onthoudt daarvoor wanneer je een subtaak afvinkt.
 - **Sorteren** handmatig, op deadline, prioriteit, naam, of op aanmaakdatum (nieuwste of oudste eerst).
 - **Status rechtsboven**: één knop die de koppeling met Claude, de back-up en de beveiliging samenvat. Groen is alles in orde; oranje noemt wat aandacht vraagt. Klik voor de details en de knoppen om het op te lossen.
 - **Slepen**: binnen een sectie of naar een andere sectie, kolom of dag, en naar een categorie in de zijbalk.

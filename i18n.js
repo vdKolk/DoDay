@@ -169,6 +169,8 @@ const EN = {
   "Koppelcode nodig": "Pairing code needed",
   "<span class=\"let-op-tekst\">Koppelcode nodig.</span> De brug draait, maar wil eerst de koppelcode zien. Vraag Claude: <i>“geef mijn DoDay-koppelcode”</i> en open de link, of plak de code hieronder.": "<span class=\"let-op-tekst\">Pairing code needed.</span> The bridge is running but wants the pairing code first. Ask Claude: <i>“give me my DoDay pairing code”</i> and open the link, or paste the code below.",
   "Koppelcode": "Pairing code",
+  "en {n} subtaak": "and {n} subtask",
+  "en {n} subtaken": "and {n} subtasks",
   "Alles in orde": "All good",
   "{n} aandachtspunten": "{n} items need attention",
   "Instellen": "Set up",
